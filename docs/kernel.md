@@ -11,9 +11,11 @@ This part is optional. Moonfin runs on CoreELEC's own kernel, and titles with on
 | The picture goes black for about a second at a jump | [common_drivers-0001](../kernel/patches/common_drivers-0001-hold-both-layers.patch) | [common_drivers, pull request 73](https://github.com/CoreELEC/common_drivers/pull/73) |
 | Pictures are shown without their second layer, or with the one of another picture | [common_drivers-0002](../kernel/patches/common_drivers-0002-pair-the-layers.patch) | [common_drivers, pull request 74](https://github.com/CoreELEC/common_drivers/pull/74) |
 | The box can crash when the TV or receiver goes off and on | [common_drivers-0003](../kernel/patches/common_drivers-0003-lock-before-the-display-reset.patch), by scm2ejm | [common_drivers, pull request 72](https://github.com/CoreELEC/common_drivers/pull/72) |
-| After a long sleep the Bluetooth remote does not come back until the box is unplugged | [linux-0001](../kernel/patches/linux-0001-bluetooth-finish-the-disconnect-before-a-sleep.patch), and one kernel option turned off | [CoreELEC, pull request 448](https://github.com/CoreELEC/CoreELEC/pull/448) |
+| A Bluetooth remote can't wake the box, and after a long sleep it may not come back until the box is unplugged | [bluez-0001](../kernel/patches/bluez-0001-let-a-broadcom-chip-wake-the-host.patch), [linux-0001](../kernel/patches/linux-0001-bluetooth-finish-the-disconnect-before-a-sleep.patch), [common_drivers-0004](../kernel/patches/common_drivers-0004-no-power-key-after-a-bluetooth-wake.patch), and one kernel option turned off | [CoreELEC, pull request 448](https://github.com/CoreELEC/CoreELEC/pull/448) |
 
-The Bluetooth one is still being tested: the fault took several hours of sleep to show up, so it takes time to be sure it is gone. It also disconnects the remote before the box sleeps. If your box can be woken by a Bluetooth remote today, that may stop working with this kernel. On my box the remote doesn't seem to wake it over Bluetooth with or without the fix, so I couldn't try that.
+The Bluetooth fixes work together. CoreELEC never sets up the Bluetooth chip to wake the box; with the fixes it does. Before a sleep the box disconnects the remote, and the chip keeps listening for it at low power. The remote may connect again by itself while the box is going to sleep. A button press wakes the box in both cases. I tested this with the remote of an AM9 Pro, whose power firmware listens to the Bluetooth chip. On another box the firmware may not.
+
+I tried leaving the remote connected instead. The chip then reports on the encrypted connection about every 30 seconds, and the first report woke the box. I think those reports are also why Bluetooth sometimes stopped working after a night of sleep, because nobody reads them while the box is asleep. That took several hours to show up, so I can't be sure yet that it is gone.
 
 Look at the pull requests before you start. If your CoreELEC version already has the fixes, you don't need this, and the build will stop because a patch no longer fits.
 
@@ -80,6 +82,6 @@ I haven't had to do this, so go through it slowly and check each step.
 
 - `/flash/kernel.img` and its checksum `kernel.img.md5` are replaced. `/flash/kernel.stock` is CoreELEC's own.
 - `/flash/cfgload`, the script that starts the kernel, gets one more line. It makes the box use `kernel.stock` for a single start when you ask for it with `systemctl reboot --reboot-argument=ffv_reboot`. That is a way to compare the two kernels: the next restart takes the new one again.
-- `/storage/moonfin-kernel` has the three drivers and a copy of every file that was replaced. `/storage/.cache/kernel-overlays/50-moonfin-decoder.conf` tells CoreELEC to use the drivers.
+- `/storage/moonfin-kernel` has three drivers, the program that starts the Bluetooth chip (`hciattach`), and a copy of every file that was replaced. `/storage/.cache/kernel-overlays/50-moonfin-decoder.conf` tells CoreELEC to use the drivers, and `/storage/.config/system.d/brcmfmac_sdio-firmware-aml.service.d/moonfin.conf` to use the program.
 
 A CoreELEC update brings its own kernel and so removes this one. Run `./moonfin kernel remove` before you update, to take the old drivers out too.

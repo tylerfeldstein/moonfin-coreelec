@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build CoreELEC's kernel and three of its modules with the fixes in patches/ (docs/kernel.md).
+# Build CoreELEC's kernel, three of its modules and BlueZ's hciattach with the fixes in patches/ (docs/kernel.md).
 #
 #   ./moonfin kernel build
 #
@@ -72,7 +72,7 @@ make_() { make -s LLVM=1 ARCH=arm64 HOSTCC=gcc HOSTCXX=g++ -j"$(nproc)" "$@"; }
 patch_() { # folder, patch
   patch -d "$1" -p1 --no-backup-if-mismatch -s < "$2" || { echo "$(basename "$2") does not fit this CoreELEC version" >&2; exit 1; }; }
 K=/work/build/linux
-stamp="$RELEASE stock"
+stamp="$RELEASE $(cat patches/*.patch | sha256sum | cut -d' ' -f1)"
 if [ "$(cat build/stamp 2>/dev/null)" != "$stamp" ]; then
   # First CoreELEC's kernel as it is, following its linux package: its symbol checksums are what ours must match.
   echo "== CoreELEC's kernel, unchanged"
@@ -132,6 +132,21 @@ cp net/bluetooth/bluetooth.ko /work/out/
 for m in decoder_common amvdec_h265; do cp "$(find /work/build/media_modules -name $m.ko)" /work/out/; done
 llvm-strip --strip-debug /work/out/*.ko
 make -s kernelrelease ARCH=arm64 LLVM=1 > /work/out/uname
+
+# hciattach, the program that starts the Bluetooth chip: CoreELEC's BlueZ with its patches, and ours.
+echo "== hciattach"
+cd /work
+B=src/coreelec/packages/network/bluez
+of() { sed -n "s/^$1=\"\(.*\)\"$/\1/p" $B/package.mk; }
+v=$(of PKG_VERSION) f=build/bluez-$v.tar.xz
+[ -s "$f" ] || curl -fsSL -o "$f" "https://www.kernel.org/pub/linux/bluetooth/bluez-$v.tar.xz"
+echo "$(of PKG_SHA256)  $f" | sha256sum -c --quiet
+rm -rf build/bluez; mkdir build/bluez; tar xf "$f" -C build/bluez --strip-components 1
+for p in $B/patches/*.patch patches/bluez-*.patch; do patch_ build/bluez "$p"; done
+cd build/bluez
+gcc -O2 -w -DVERSION="\"$v\"" -I. -Ilib tools/hciattach.c tools/hciattach_*.c lib/bluetooth/bluetooth.c \
+  lib/bluetooth/hci.c -o /work/out/hciattach
+strip /work/out/hciattach
 IN
 
 mkdir -p "$OUT/kernel"
