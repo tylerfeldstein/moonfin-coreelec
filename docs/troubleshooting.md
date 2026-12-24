@@ -46,6 +46,10 @@ rm -rf build
 - **The picture goes black after a jump, in a film with two Dolby Vision layers:** see [the kernel fixes](kernel.md).
 - **The server is converting:** look at the server's dashboard during the film. [Picture and sound](picture-and-sound.md) says what the box takes.
 
+## A live channel stops
+
+Look for lines beginning with `live:` in the log. They show that the server went over to another source for the channel, which the player follows by itself. If the log has "HTTP error" or "Connection timed out" instead, the server stopped sending, and its own log says why.
+
 ## No sound
 
 Look at the log when the film starts. It names the format Moonfin sends. If that is TrueHD, DTS or another format your TV or receiver can't decode, it is giving Moonfin a wrong list of what it takes. Please open an issue with those lines, and choose another audio track for the time being.

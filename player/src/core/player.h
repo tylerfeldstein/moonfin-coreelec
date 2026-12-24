@@ -134,7 +134,11 @@ class Player final : public PlayerHooks {
   void enter_state(State s, const char *reason = nullptr);
   void pause_outputs(bool paused);
   bool preroll_done();
-  int open_audio(int index);
+  int open_video(const AVCodecParameters *cp, AVRational time_base, int64_t start_us);
+  void set_video_info(const VideoInfo &info);
+  const TrackInfo *track(int index) const;
+  int open_audio_stream(int index);
+  int open_audio(int index, const AVCodecParameters *cp, AVRational time_base);
   int open_subtitle(int index);
   void close_audio();
   void close_subtitle();
@@ -148,6 +152,11 @@ class Player final : public PlayerHooks {
   void audio_feed_loop();
   void subtitle_feed_loop();
   bool queues_full();
+  // A live source replaced a stream (Packet::format): waits until the packet
+  // is due, then has the control thread open the module for it. False when the
+  // packet was flushed or playback stops.
+  bool follow_format(const Packet &p, PacketQueue &q, std::atomic<const StreamFormat *> &open_format, bool video);
+  void do_open_format(std::shared_ptr<const StreamFormat> f, int serial, int64_t start_us, bool video);
   // Holds the demux thread at a safe point. interrupt: abort a blocking
   // read (before a seek; the read position is thrown away anyway).
   void park_demux(bool interrupt);
@@ -167,7 +176,7 @@ class Player final : public PlayerHooks {
   {
     return index >= ext_base_ && index - ext_base_ < static_cast<int>(ext_subs_.size());
   }
-  int demux_sub() const { return is_external(sub_index_) ? -1 : sub_index_; }
+  int demux_sub() const { return is_external(sub_index_) ? -1 : sub_index_.load(); }
   void emit_error(int code, const std::string &message, bool recoverable);
   int64_t to_title_ms(int64_t media_us) const;
   int64_t position_us();
@@ -188,7 +197,9 @@ class Player final : public PlayerHooks {
   PlayerOptions opts_;
   std::string url_;
   Demuxer demux_;
-  int video_index_ = -1, audio_index_ = -1, sub_index_ = -1;
+  std::vector<TrackInfo> tracks_;  // the demuxer's, for the control thread
+  // Changed by the control thread, read by the demux and feeder threads.
+  std::atomic<int> video_index_{-1}, audio_index_{-1}, sub_index_{-1};
   int64_t start_us_ = 0;
   int64_t duration_ms_ = -1;
   int64_t seek_target_us_ = kNoPts;  // media time asked for (open or seek)
@@ -214,6 +225,12 @@ class Player final : public PlayerHooks {
   std::unique_ptr<Display> display_;
   PriorityMutex video_m_, audio_m_;
   std::mutex sub_m_;
+  // What the modules are open for; null: the format of the title's header.
+  std::shared_ptr<const StreamFormat> video_format_, audio_format_;
+  std::atomic<const StreamFormat *> video_open_format_{nullptr}, audio_open_format_{nullptr};
+  // The parameters the modules point to: copies, because the demuxer changes
+  // its own while a live title plays.
+  StreamFormat video_par_, audio_par_;
   std::unique_ptr<VideoOut> video_;
   std::unique_ptr<AudioOut> audio_;
   std::unique_ptr<SubtitleDec> subs_;

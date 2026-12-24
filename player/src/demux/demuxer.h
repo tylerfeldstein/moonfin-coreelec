@@ -14,6 +14,12 @@
 // Seeks always go through the video stream's index (with stream -1 after the
 // video was discarded, Matroska reads linearly to the target).
 //
+// Live television (MPEG-TS): the server may go over to another source inside
+// the same connection. The timestamps then jump, and streams may appear, get
+// another number or another codec. read() joins the new timestamps to the old
+// ones, so that time runs on for everyone behind it, and lets the new streams
+// take the place of the selected ones (Packet::format).
+//
 // Not thread-safe: the core's demux thread owns it, other threads use it
 // only while that thread is parked. interrupt() is the exception.
 #pragma once
@@ -74,6 +80,14 @@ class Demuxer {
   // HDR type from the transfer characteristics).
   VideoInfo video_info() const;
 
+  // The format read() hands on with the packets of a stream; null: the header's.
+  std::shared_ptr<const StreamFormat> format(int index) const
+  {
+    return index >= 0 && static_cast<size_t>(index) < live_streams_.size()
+               ? live_streams_[static_cast<size_t>(index)].format
+               : nullptr;
+  }
+
   // Runs the DTS profile probe for an audio track when needed (see above).
   // Returns kOk also when no probe was needed. Updates tracks().
   int ensure_audio_profile(int audio_index);
@@ -93,7 +107,7 @@ class Demuxer {
   // allocated here; the caller owns it.
   int read(Packet &out);
 
-  // Media time in microseconds of a timestamp in a stream's time base.
+  // The container's time in microseconds of a timestamp in a stream's time base.
   int64_t to_us(int stream_index, int64_t ts) const;
 
  private:
@@ -102,6 +116,22 @@ class Demuxer {
   bool needs_video_probe() const;
   int probe(int keep_audio, int64_t analyze_us);
   void dts_profile_from_parser(int audio_index);
+
+  // ---- live sources (see the top of this file)
+  struct LiveStream {
+    int64_t last_us = kNoPts;  // the container's time of its last packet
+    int64_t offset_us = 0;     // added to it
+    bool joined = true;        // it has the offset of the newest source
+    AVCodecID codec = AV_CODEC_ID_NONE;  // the format its packets were last handed on as
+    bool check = false;        // video: compare the format at the next key frame
+    int tries = 0;             // packets that did not tell the format
+    std::shared_ptr<const StreamFormat> format;
+  };
+  LiveStream &live(int index);
+  bool take_live(int index, const AVPacket *pkt);
+  bool refresh_format(int index, const AVPacket *pkt);
+  void join_time(int index, AVPacket *pkt);
+  VideoInfo describe_video(int index, const AVCodecParameters *cp, AVRational rate) const;
 
   AVFormatContext *fmt_ = nullptr;
   std::atomic<bool> abort_{false};
@@ -116,6 +146,14 @@ class Demuxer {
   int audio_sel_ = -1, sub_sel_ = -1;
   int64_t start_us_ = 0;
   std::vector<TrackInfo> tracks_;
+
+  bool live_ = false;            // a format whose timestamps may jump
+  unsigned known_streams_ = 0;   // the streams there were at the open
+  std::vector<LiveStream> live_streams_;
+  int64_t offset_us_ = 0;        // of the newest source
+  int64_t newest_us_ = kNoPts;   // the container's time of its last packet
+  int64_t end_us_ = kNoPts;      // where everything handed on so far ends, in joined time
+  VideoInfo live_video_;         // the video format in effect
 };
 
 // Pure helpers, exposed for the tests.

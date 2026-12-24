@@ -58,6 +58,8 @@ constexpr int kTickMs = 4;        // output thread wake-up
 constexpr int64_t kJumpPassthroughUs = 150000;  // timestamp jump that re-anchors (muxer holds up to one burst)
 constexpr int64_t kJumpPcmUs = 20000;
 
+constexpr int64_t kStarvedUs = 100000;  // without data this long: no clock
+
 struct Anchor {
   int64_t pos;  // sink frame index since the last flush
   int64_t pts;  // media time of that frame, us
@@ -553,6 +555,10 @@ bool AmlAudioOut::clock(int64_t *pts_us, int64_t *mono)
   if (!have_clock_ || anchors_.empty())
     return false;
   int64_t now = mono_us();
+  // Everything was played and nothing more came, as when a live source has no
+  // sound: the clock would stand still, and the picture with it.
+  if (!started_ && !paused_ && queue_.empty() && now - snap_mono_ > kStarvedUs)
+    return false;
   double played = played_locked(now);
   if (played < 0)
     return false;

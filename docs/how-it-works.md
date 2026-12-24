@@ -25,6 +25,8 @@ Moonfin is written with Flutter, and on Linux it expects a desktop: a window sys
 
 **The player** in [player](../player) is a library of its own, with a small command line program, `amlplay`, for testing. It reads the file with CoreELEC's FFmpeg, gives the compressed video to the box's decoder, and sends sound to the HDMI output. It also sets the TV's refresh rate and picture format, and keeps picture and sound together. A few parts were adapted from Kodi's Amlogic player, and the files say which.
 
+Live television needs one more thing from it. An IPTV server can go over to another source for the same channel without closing the connection. The time stamps then jump, and the sound may appear, disappear or change its format. The player lets the time run on across such a jump, and opens the decoder or the sound output again when the new source needs it. The log has a line beginning with `live:` for each of these.
+
 **The patches for Moonfin** in [app/patches](../app/patches) tell it that it runs on a CoreELEC box. They connect its player screen to the library, describe to the server what the box can play, and turn off what can't work here. Each patch begins with what it does and why.
 
 **The start-up files** are in [install](../install). `moonfin.service` starts `moonfin-run`, which waits for the TV to offer its 4K mode and then starts flutter-pi. `moonfin-hdmi-watch` runs beside it and helps when the TV or receiver does not lock on to the signal.

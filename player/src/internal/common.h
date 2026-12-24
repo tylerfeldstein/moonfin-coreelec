@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <ctime>
 #include <string>
 
@@ -48,6 +49,11 @@ const char *error_name(int code);  // "invalid", "io", ...
 // gives it); pts_us/dts_us/duration_us are the same values in microseconds
 // (kNoPts when missing). serial changes at every flush (seek, track switch);
 // a module never sees a packet from an older serial after flush() returned.
+//
+// format is set once a live source replaced the stream the title was opened
+// with (media_types.h): the module that takes the packet must have been opened
+// for that format.
+struct StreamFormat;
 struct Packet {
   AVPacket *pkt = nullptr;
   int64_t pts_us = kNoPts;
@@ -56,6 +62,7 @@ struct Packet {
   int stream_index = -1;
   int serial = 0;
   bool keyframe = false;
+  std::shared_ptr<const StreamFormat> format;
 };
 
 }  // namespace maml

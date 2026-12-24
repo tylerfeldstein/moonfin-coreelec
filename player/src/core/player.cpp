@@ -28,6 +28,7 @@ static constexpr int64_t kUnderrunUs = 200000;
 static constexpr int64_t kPositionPeriodUs = 250000;
 static constexpr int64_t kOutputPeriodUs = 500000;
 static constexpr int64_t kDisplayPollUs = 250000;
+static constexpr int64_t kNewSourceLateUs = 1000000;  // see follow_format
 static constexpr int64_t kDisplayBackUs = 10000000;  // how long a returning display may take to list its modes
 
 Player::Player(int drm_fd, maml_event_cb cb, void *user) : drm_fd_(drm_fd), events_(cb, user)
@@ -165,6 +166,9 @@ void Player::do_open(const OpenRequest &req)
 
   load_external_subtitles(headers_to_http(req.headers));
 
+  video_format_.reset();
+  audio_format_.reset();
+  video_open_format_ = audio_open_format_ = nullptr;
   video_index_ = demux_.video_index();
   int audio = -1;
   const TrackInfo *at = demux_.track(opts_.audio_index);
@@ -189,16 +193,11 @@ void Player::do_open(const OpenRequest &req)
   }
   audio_index_ = audio;
   sub_index_ = sub;
+  tracks_ = demux_.tracks();
   demux_.select(audio, demux_sub());
   emit_tracks();
   if (video_index_ >= 0) {
-    video_info_ = demux_.video_info();
-    if (opts_.dv == DvPolicy::Fel && video_info_.dv.el_present)
-      video_info_.fel = true;
-    if (opts_.dv == DvPolicy::Mel || opts_.dv == DvPolicy::Off)
-      video_info_.fel = false;
-    have_video_info_ = true;
-    emit_video();
+    set_video_info(demux_.video_info());
   }
   if (opts_.probe_only) {
     demux_.close();
@@ -222,27 +221,13 @@ void Player::do_open(const OpenRequest &req)
 
   if (video_index_ >= 0) {
     AVStream *vs = demux_.stream(video_index_);
-    VideoParams vp;
-    vp.stream_index = video_index_;
-    vp.codecpar = vs->codecpar;
-    vp.time_base = vs->time_base;
-    vp.info = video_info_;
-    vp.dv_policy = opts_.dv;
-    vp.start_pts_us = seek_target_us_;
-    std::unique_ptr<VideoOut> v = create_video_out();
-    r = v->open(vp, module_context());
+    r = open_video(vs->codecpar, vs->time_base, seek_target_us_);
     if (r != kOk) {
-      v->close();
       do_fatal(r, "video output open failed");
       return;
     }
-    if (rect_set_)
-      v->set_rect(rect_[0], rect_[1], rect_[2], rect_[3]);
-    v->set_ui_visible(ui_visible_);
-    std::lock_guard<PriorityMutex> l(video_m_);
-    video_ = std::move(v);
   }
-  if (audio_index_ >= 0 && open_audio(audio_index_) != kOk) {
+  if (audio_index_ >= 0 && open_audio_stream(audio_index_) != kOk) {
     audio_index_ = -1;
     demux_.select(-1, demux_sub());
   }
@@ -263,17 +248,64 @@ void Player::do_open(const OpenRequest &req)
   emit_position();
 }
 
-int Player::open_audio(int index)
+void Player::set_video_info(const VideoInfo &info)
+{
+  video_info_ = info;
+  if (opts_.dv == DvPolicy::Fel && video_info_.dv.el_present)
+    video_info_.fel = true;
+  if (opts_.dv == DvPolicy::Mel || opts_.dv == DvPolicy::Off)
+    video_info_.fel = false;
+  have_video_info_ = true;
+  emit_video();
+}
+
+int Player::open_video(const AVCodecParameters *cp, AVRational time_base, int64_t start_us)
+{
+  // Only called while no video module is open.
+  int r = avcodec_parameters_copy(video_par_.codecpar, cp);
+  if (r < 0)
+    return MAML_ERR_DEVICE;
+  VideoParams vp;
+  vp.stream_index = video_index_;
+  vp.codecpar = video_par_.codecpar;
+  vp.time_base = time_base;
+  vp.info = video_info_;
+  vp.dv_policy = opts_.dv;
+  vp.start_pts_us = start_us;
+  std::unique_ptr<VideoOut> v = create_video_out();
+  r = v->open(vp, module_context());
+  if (r != kOk) {
+    v->close();
+    return r;
+  }
+  if (rect_set_)
+    v->set_rect(rect_[0], rect_[1], rect_[2], rect_[3]);
+  v->set_ui_visible(ui_visible_);
+  std::lock_guard<PriorityMutex> l(video_m_);
+  video_ = std::move(v);
+  return kOk;
+}
+
+int Player::open_audio_stream(int index)
 {
   AVStream *as = demux_.stream(index);
+  return open_audio(index, as->codecpar, as->time_base);
+}
+
+int Player::open_audio(int index, const AVCodecParameters *cp, AVRational time_base)
+{
+  // Only called while no audio module is open.
+  int r = avcodec_parameters_copy(audio_par_.codecpar, cp);
+  if (r < 0)
+    return MAML_ERR_DEVICE;
   AudioParams ap;
   ap.stream_index = index;
-  ap.codecpar = as->codecpar;
-  ap.time_base = as->time_base;
+  ap.codecpar = audio_par_.codecpar;
+  ap.time_base = time_base;
   ap.passthrough = opts_.passthrough;
   ap.device_override = opts_.audio_device;
   std::unique_ptr<AudioOut> a = create_audio_out();
-  int r = a->open(ap, module_context());
+  r = a->open(ap, module_context());
   if (r != kOk) {
     a->close();
     emit_error(r, "audio output open failed for stream " + std::to_string(index) + "; playing without audio", true);
@@ -287,6 +319,14 @@ int Player::open_audio(int index)
   }
   sync_->set_audio(audio_muted_ ? nullptr : audio_.get());
   return kOk;
+}
+
+const TrackInfo *Player::track(int index) const
+{
+  for (const TrackInfo &t : tracks_)
+    if (t.index == index)
+      return &t;
+  return nullptr;
 }
 
 void Player::close_audio()
@@ -557,7 +597,7 @@ void Player::do_set_audio(int index)
 {
   if (!demux_.is_open())
     return;
-  const TrackInfo *t = demux_.track(index);
+  const TrackInfo *t = track(index);
   if (!t || t->type != AVMEDIA_TYPE_AUDIO) {
     emit_error(MAML_ERR_INVALID, "stream " + std::to_string(index) + " is not an audio stream", true);
     return;
@@ -573,9 +613,12 @@ void Player::do_set_audio(int index)
     unpark_demux();
     return;
   }
+  tracks_ = demux_.tracks();
   audio_index_ = index;
+  audio_format_ = demux_.format(index);
+  audio_open_format_ = audio_format_.get();
   demux_.select(index, demux_sub());
-  if (open_audio(index) != kOk) {
+  if (open_audio_stream(index) != kOk) {
     audio_index_ = -1;
     demux_.select(-1, demux_sub());
   }
@@ -592,7 +635,7 @@ void Player::do_set_subtitle(int index)
   if (!demux_.is_open())
     return;
   if (index >= 0 && !(is_external(index) && ext_subs_[static_cast<size_t>(index - ext_base_)]->loaded())) {
-    const TrackInfo *t = demux_.track(index);
+    const TrackInfo *t = track(index);
     if (!t || t->type != AVMEDIA_TYPE_SUBTITLE) {
       emit_error(MAML_ERR_INVALID, "stream " + std::to_string(index) + " is not a subtitle stream", true);
       return;
@@ -615,7 +658,7 @@ void Player::do_set_subtitle(int index)
   sub_index_ = index;
   if (index >= 0 && open_subtitle(index) != kOk)
     sub_index_ = -1;
-  demux_.select(audio_index_, demux_sub());
+  demux_.select(demux_.selected_audio(), demux_sub());
   if (reseek && sub_index_ >= 0)
     reposition_parked(pos_ms);
   // Clear whatever the old track showed.
@@ -876,13 +919,14 @@ void Player::demux_loop()
     int r = demux_.read(p);
     if (r == 0) {
       errors = 0;
-      // Streams change only while this thread is parked, so these reads
-      // are stable here.
-      if (p.stream_index == video_index_)
+      // By what the demuxer selected: it lets a new live source replace a
+      // stream, and the modules follow when its packets are due. Otherwise the
+      // selection changes only while this thread is parked.
+      if (p.stream_index == demux_.video_index())
         vq_.push(std::move(p));
-      else if (p.stream_index == audio_index_)
+      else if (p.stream_index == demux_.selected_audio())
         aq_.push(std::move(p));
-      else if (p.stream_index == sub_index_)
+      else if (p.stream_index == demux_.selected_subtitle())
         sq_.push(std::move(p));
       else
         av_packet_free(&p.pkt);
@@ -917,6 +961,81 @@ void Player::demux_loop()
   demux_cv_.notify_all();
 }
 
+bool Player::follow_format(const Packet &p, PacketQueue &q, std::atomic<const StreamFormat *> &open_format, bool video)
+{
+  if (p.format.get() == open_format)
+    return true;
+  // What the old source still has in its module plays out first. The clock
+  // tells when: the new packets go on in the same time.
+  if (video) {
+    FeederLock l(video_m_);
+    if (video_)
+      video_->feed_eos();
+  }
+  int64_t late = 0;
+  while (running_ && p.serial == q.serial()) {
+    int64_t clock = sync_->clock_us();
+    if (p.pts_us == kNoPts || (clock != kNoPts && clock >= p.pts_us))
+      break;
+    // In case the clock stops just before that, with nothing left to play.
+    if (api_state_ == static_cast<int>(State::Playing) && clock != kNoPts && clock + kNewSourceLateUs >= p.pts_us) {
+      if (!late)
+        late = mono_us() + 2 * kNewSourceLateUs;
+      else if (mono_us() > late)
+        break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  post([this, f = p.format, serial = p.serial, start = p.pts_us, video] { do_open_format(f, serial, start, video); });
+  while (running_ && p.serial == q.serial() && p.format.get() != open_format)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  return running_ && p.serial == q.serial();
+}
+
+void Player::do_open_format(std::shared_ptr<const StreamFormat> f, int serial, int64_t start_us, bool video)
+{
+  // The queue was flushed or the title stopped in the meantime: the next
+  // packet asks again.
+  if (!f || !running_ || serial != (video ? vq_ : aq_).serial())
+    return;
+  tracks_ = f->tracks;
+  if (!video) {
+    close_audio();
+    audio_index_ = f->index;
+    audio_format_ = f;
+    if (open_audio(f->index, f->codecpar, f->time_base) != kOk)
+      audio_index_ = -1;
+    else if (sm_.state() == State::Playing) {
+      std::lock_guard<PriorityMutex> l(audio_m_);
+      audio_->pause(false);
+    }
+    audio_open_format_ = f.get();
+    emit_tracks();
+    return;
+  }
+  // Everything holds while the decoder and perhaps the display mode change,
+  // as at the start of a title.
+  if (sm_.state() == State::Playing) {
+    pause_outputs(true);
+    enter_state(State::Buffering, "source-changed");
+  }
+  {
+    std::lock_guard<PriorityMutex> l(video_m_);
+    if (video_) {
+      video_->close();
+      video_.reset();
+    }
+  }
+  video_index_ = f->index;
+  video_format_ = f;
+  emit_tracks();
+  set_video_info(f->video);
+  int r = open_video(f->codecpar, f->time_base, start_us);
+  video_open_format_ = f.get();
+  if (r != kOk)
+    do_fatal(r, "video output open failed for the new source");
+}
+
 void Player::video_feed_loop()
 {
   pthread_setname_np(pthread_self(), "maml-vfeed");
@@ -933,7 +1052,8 @@ void Player::video_feed_loop()
       }
       continue;
     }
-    while (running_) {
+    bool ready = follow_format(p, vq_, video_open_format_, true);
+    while (running_ && ready) {
       int r;
       {
         FeederLock l(video_m_);
@@ -980,7 +1100,8 @@ void Player::audio_feed_loop()
       av_packet_free(&p.pkt);
       continue;
     }
-    while (running_ && !audio_muted_) {
+    bool ready = audio_muted_ || follow_format(p, aq_, audio_open_format_, false);
+    while (running_ && ready && !audio_muted_) {
       int r;
       {
         FeederLock l(audio_m_);
@@ -1118,7 +1239,7 @@ static std::string track_json(const TrackInfo &t)
 void Player::emit_tracks()
 {
   JsonArray v, a, s;
-  for (const TrackInfo &t : demux_.tracks()) {
+  for (const TrackInfo &t : tracks_) {
     if (t.type == AVMEDIA_TYPE_VIDEO)
       v.add_raw(track_json(t));
     else if (t.type == AVMEDIA_TYPE_AUDIO)
@@ -1137,7 +1258,7 @@ void Player::emit_tracks()
     s.add_raw(o.str());
   }
   JsonObject sel;
-  sel.add("video", video_index_).add("audio", audio_index_).add("subtitle", sub_index_);
+  sel.add("video", video_index_.load()).add("audio", audio_index_.load()).add("subtitle", sub_index_.load());
   emit_event(JsonObject()
                  .add("type", "tracks")
                  .add_raw("video", v.str())
@@ -1268,7 +1389,7 @@ void Player::refresh_snapshot()
   int64_t ahead = std::max(vq_.last_pts_us(), aq_.last_pts_us());
   o.add("buffered_ms", ahead == kNoPts ? static_cast<int64_t>(0) : std::max<int64_t>(0, to_title_ms(ahead)));
   o.add("url", redact_url(url_));
-  o.add("video", video_index_).add("audio", audio_index_).add("subtitle", sub_index_);
+  o.add("video", video_index_.load()).add("audio", audio_index_.load()).add("subtitle", sub_index_.load());
   o.add("playing_wanted", sm_.want_play());
   o.add("speed", speed_).add("audio_delay_ms", static_cast<int64_t>(audio_delay_us_ / 1000));
   JsonArray rect;

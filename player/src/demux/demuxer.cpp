@@ -7,10 +7,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavcodec/bsf.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/dovi_meta.h>
 #include <libavutil/pixdesc.h>
@@ -95,6 +97,14 @@ AVRational snap_frame_rate(AVRational r)
 }
 
 static void video_profile_depth(const AVCodecParameters *cp, std::string *name, int *depth_out);
+
+// ---- live sources
+// A stream goes on when its next packet is at most this much later.
+static constexpr int64_t kGapUs = 1000000;
+// Streams of one source are never further apart than this in the connection.
+static constexpr int64_t kNearUs = 3000000;
+static constexpr int64_t kNearNewUs = 10000000;  // for a stream's first packet from the new source
+static constexpr int kFormatTries = 50;
 
 Demuxer::Demuxer() = default;
 
@@ -184,6 +194,9 @@ int Demuxer::open(const Config &cfg)
 
   start_us_ = fmt_->start_time != AV_NOPTS_VALUE ? fmt_->start_time : 0;
   build_tracks();
+  live_ = fmt_->iformat->flags & AVFMT_TS_DISCONT;
+  known_streams_ = fmt_->nb_streams;
+  live_video_ = video_info();
 
   bool any_audio = false;
   for (const TrackInfo &t : tracks_)
@@ -205,6 +218,12 @@ void Demuxer::close()
   tracks_.clear();
   start_us_ = 0;
   probed_ = false;
+  live_ = false;
+  known_streams_ = 0;
+  live_streams_.clear();
+  offset_us_ = 0;
+  newest_us_ = end_us_ = kNoPts;
+  live_video_ = VideoInfo();
 }
 
 bool Demuxer::needs_video_probe() const
@@ -337,7 +356,10 @@ void Demuxer::select(int audio_index, int subtitle_index)
   sub_sel_ = subtitle_index;
   for (unsigned i = 0; i < fmt_->nb_streams; i++) {
     int idx = static_cast<int>(i);
-    bool keep = idx == video_index_ || idx == audio_index || idx == subtitle_index;
+    // A live source may come back to a stream it has left; read() sorts them out.
+    AVMediaType t = fmt_->streams[i]->codecpar->codec_type;
+    bool keep = idx == video_index_ || idx == audio_index || idx == subtitle_index ||
+                (live_ && (t == AVMEDIA_TYPE_VIDEO || t == AVMEDIA_TYPE_AUDIO));
     fmt_->streams[i]->discard = keep ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
   }
 }
@@ -487,16 +509,20 @@ static void video_profile_depth(const AVCodecParameters *cp, std::string *name, 
 
 VideoInfo Demuxer::video_info() const
 {
-  VideoInfo v;
   const AVStream *st = stream(video_index_);
   if (!st)
-    return v;
-  const AVCodecParameters *cp = st->codecpar;
-  v.stream_index = video_index_;
+    return VideoInfo();
+  return describe_video(video_index_, st->codecpar, st->avg_frame_rate.num ? st->avg_frame_rate : st->r_frame_rate);
+}
+
+VideoInfo Demuxer::describe_video(int index, const AVCodecParameters *cp, AVRational rate) const
+{
+  VideoInfo v;
+  v.stream_index = index;
   v.codec = avcodec_get_name(cp->codec_id);
   v.width = cp->width;
   v.height = cp->height;
-  v.frame_rate = snap_frame_rate(st->avg_frame_rate.num ? st->avg_frame_rate : st->r_frame_rate);
+  v.frame_rate = snap_frame_rate(rate);
 
   video_profile_depth(cp, &v.profile, &v.bit_depth);
 
@@ -520,7 +546,11 @@ int Demuxer::seek_ms(int64_t position_ms)
     return MAML_ERR_STATE;
   if (position_ms < 0)
     position_ms = 0;
-  int64_t ts_us = position_ms * 1000 + start_us_;
+  int64_t ts_us = position_ms * 1000 + start_us_ - offset_us_;
+  // The next packets are elsewhere on purpose: that is no jump.
+  for (LiveStream &s : live_streams_)
+    s.last_us = kNoPts;
+  newest_us_ = kNoPts;
   int r;
   deadline_mono_us_ = mono_us() + patience_us();
   if (video_index_ >= 0) {
@@ -536,6 +566,196 @@ int Demuxer::seek_ms(int64_t position_ms)
   MAML_LOGI(TAG, "seek to %lld ms on stream %d: %s", static_cast<long long>(position_ms), video_index_,
             r < 0 ? averr(r).c_str() : "ok");
   return r < 0 ? MAML_ERR_IO : kOk;
+}
+
+// ---------------------------------------------------------------- live sources
+
+Demuxer::LiveStream &Demuxer::live(int index)
+{
+  while (live_streams_.size() <= static_cast<size_t>(index)) {
+    LiveStream s;
+    s.codec = fmt_->streams[live_streams_.size()]->codecpar->codec_id;
+    live_streams_.push_back(std::move(s));
+  }
+  return live_streams_[static_cast<size_t>(index)];
+}
+
+// A packet of a stream that is not selected: whether that stream takes the
+// place of the selected one of its kind. It does when the program no longer
+// has the selected one, or when there was none and this one is new.
+bool Demuxer::take_live(int index, const AVPacket *pkt)
+{
+  AVMediaType type = fmt_->streams[index]->codecpar->codec_type;
+  if (type != AVMEDIA_TYPE_VIDEO && type != AVMEDIA_TYPE_AUDIO)
+    return false;
+  int &selected = type == AVMEDIA_TYPE_VIDEO ? video_index_ : audio_sel_;
+  if (selected < 0) {
+    if (type == AVMEDIA_TYPE_VIDEO || static_cast<unsigned>(index) < known_streams_)
+      return false;
+  } else if (av_find_program_from_stream(fmt_, nullptr, selected) ||
+             !av_find_program_from_stream(fmt_, nullptr, index)) {
+    return false;
+  }
+  // A decoder can only begin at a key frame.
+  if (type == AVMEDIA_TYPE_VIDEO && !(pkt->flags & AV_PKT_FLAG_KEY))
+    return false;
+  MAML_LOGI(TAG, "live: %s stream %d takes the place of %d", av_get_media_type_string(type), index, selected);
+  selected = index;
+  LiveStream &s = live(index);
+  s.codec = AV_CODEC_ID_NONE;
+  s.tries = 0;
+  s.last_us = kNoPts;
+  s.joined = false;
+  return true;
+}
+
+// What the header of a file would have told, from the stream itself: decodes
+// one packet. False when that packet does not decode.
+static bool learn_format(const AVStream *st, const AVPacket *pkt, AVCodecParameters *out, AVRational *rate)
+{
+  const AVCodec *codec = avcodec_find_decoder(st->codecpar->codec_id);
+  AVCodecContext *c = codec ? avcodec_alloc_context3(codec) : nullptr;
+  AVPacket *in = av_packet_clone(pkt);
+  AVFrame *frame = av_frame_alloc();
+  bool ok = false;
+  if (c && in && frame) {
+    c->pkt_timebase = st->time_base;
+    c->thread_count = 1;
+    if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+      // The parameter sets: the video module reads the colours from them.
+      const AVBitStreamFilter *f = av_bsf_get_by_name("extract_extradata");
+      AVBSFContext *b = nullptr;
+      if (f && av_bsf_alloc(f, &b) == 0) {
+        b->par_in->codec_type = AVMEDIA_TYPE_VIDEO;
+        b->par_in->codec_id = st->codecpar->codec_id;
+        AVPacket *q = av_packet_clone(pkt);
+        if (q && av_bsf_init(b) == 0 && av_bsf_send_packet(b, q) == 0 && av_bsf_receive_packet(b, q) == 0) {
+          size_t size = 0;
+          const uint8_t *data = av_packet_get_side_data(q, AV_PKT_DATA_NEW_EXTRADATA, &size);
+          if (data && size) {
+            c->extradata = static_cast<uint8_t *>(av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE));
+            if (c->extradata) {
+              memcpy(c->extradata, data, size);
+              c->extradata_size = static_cast<int>(size);
+            }
+          }
+        }
+        av_packet_free(&q);
+      }
+      av_bsf_free(&b);
+    }
+    if (avcodec_open2(c, codec, nullptr) == 0 && avcodec_send_packet(c, in) == 0) {
+      avcodec_send_packet(c, nullptr);
+      ok = avcodec_receive_frame(c, frame) == 0 && avcodec_parameters_from_context(out, c) == 0;
+      *rate = c->framerate;
+    }
+  }
+  av_frame_free(&frame);
+  av_packet_free(&in);
+  avcodec_free_context(&c);
+  return ok;
+}
+
+static bool same_picture(const VideoInfo &a, const VideoInfo &b)
+{
+  double ra = a.frame_rate.den ? av_q2d(a.frame_rate) : 0, rb = b.frame_rate.den ? av_q2d(b.frame_rate) : 0;
+  bool rate = ra <= 0 || rb <= 0 || std::fabs(ra / rb - 1.0) < 0.0005;
+  return rate && a.codec == b.codec && a.width == b.width && a.height == b.height && a.bit_depth == b.bit_depth &&
+         a.hdr == b.hdr;
+}
+
+// Gives the stream a new format when it needs one: it has just been taken, or
+// the source it now comes from uses another codec, or another picture size or
+// rate. False when the packet cannot be used, because the format is not known
+// yet.
+bool Demuxer::refresh_format(int index, const AVPacket *pkt)
+{
+  AVStream *st = fmt_->streams[index];
+  LiveStream &s = live(index);
+  bool video = index == video_index_;
+  bool key = pkt->flags & AV_PKT_FLAG_KEY;
+  bool must = s.codec != st->codecpar->codec_id;
+  if (!must && !(video && s.check && key))
+    return true;
+  if (video && !key)
+    return false;
+  auto f = std::make_shared<StreamFormat>();
+  if (!f->codecpar)
+    return false;
+  AVRational rate{0, 1};
+  if (!learn_format(st, pkt, f->codecpar, &rate)) {
+    if (!must)
+      return true;  // the next key frame tells
+    if (++s.tries < kFormatTries)
+      return false;
+    MAML_LOGW(TAG, "live: the format of stream %d cannot be read; going by its codec", index);
+    f->codecpar->codec_type = st->codecpar->codec_type;
+    f->codecpar->codec_id = st->codecpar->codec_id;
+  }
+  s.check = false;
+  s.tries = 0;
+  if (video) {
+    f->video = describe_video(index, f->codecpar, rate.num > 0 ? rate : live_video_.frame_rate);
+    if (!must && same_picture(f->video, live_video_))
+      return true;
+    live_video_ = f->video;
+  }
+  s.codec = st->codecpar->codec_id;
+  f->index = index;
+  f->time_base = st->time_base;
+  avcodec_parameters_copy(st->codecpar, f->codecpar);
+  build_tracks();
+  f->tracks = tracks_;
+  if (video)
+    MAML_LOGI(TAG, "live: stream %d is now %s %dx%d, %.3f fps", index, f->video.codec.c_str(), f->video.width,
+              f->video.height, f->video.frame_rate.den ? av_q2d(f->video.frame_rate) : 0.0);
+  else
+    MAML_LOGI(TAG, "live: stream %d is now %s, %d Hz, %d ch", index, avcodec_get_name(f->codecpar->codec_id),
+              f->codecpar->sample_rate, f->codecpar->ch_layout.nb_channels);
+  s.format = std::move(f);
+  return true;
+}
+
+// Moves the packet's timestamps from the container's time to the joined one.
+// The first stream whose time jumps, away from its own last packet and from
+// the other streams too, brings the new source: its time is laid onto the end
+// of what was handed on before. The other streams follow with the same offset,
+// each at its own jump, because packets of the old source may still come.
+void Demuxer::join_time(int index, AVPacket *pkt)
+{
+  LiveStream &s = live(index);
+  int64_t t = to_us(index, pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts);
+  if (t != kNoPts) {
+    bool goes_on = s.last_us != kNoPts && t >= s.last_us - kGapUs / 2 && t <= s.last_us + kGapUs;
+    if (!goes_on) {
+      bool subtitle = index != video_index_ && index != audio_sel_;
+      int64_t limit = s.joined && s.last_us != kNoPts ? kNearUs : kNearNewUs;
+      if (!subtitle && newest_us_ != kNoPts && std::llabs(t - newest_us_) > limit) {
+        offset_us_ = end_us_ - t;
+        for (LiveStream &o : live_streams_)
+          o.joined = false;
+        if (video_index_ >= 0)
+          live(video_index_).check = true;
+        MAML_LOGI(TAG, "live: the time jumps from %.3f s to %.3f s on stream %d; it goes on from %.3f s",
+                  newest_us_ / 1e6, t / 1e6, index, end_us_ / 1e6);
+      }
+      s.offset_us = offset_us_;
+      s.joined = true;
+    }
+    s.last_us = t;
+    if (s.joined)
+      newest_us_ = t;
+    int64_t end = t + s.offset_us + (pkt->duration > 0 ? to_us(index, pkt->duration) : 0);
+    if (end_us_ == kNoPts || end > end_us_)
+      end_us_ = end;
+  }
+  if (!s.offset_us)
+    return;
+  int64_t shift = av_rescale_q(s.offset_us, AVRational{1, 1000000}, fmt_->streams[index]->time_base);
+  if (pkt->pts != AV_NOPTS_VALUE)
+    pkt->pts += shift;
+  if (pkt->dts != AV_NOPTS_VALUE)
+    pkt->dts += shift;
 }
 
 int Demuxer::read(Packet &out)
@@ -556,9 +776,17 @@ int Demuxer::read(Packet &out)
       return r;
     }
     int idx = pkt->stream_index;
-    if (idx != video_index_ && idx != audio_sel_ && idx != sub_sel_) {
+    if (idx != video_index_ && idx != audio_sel_ && idx != sub_sel_ && !(live_ && take_live(idx, pkt))) {
       av_packet_unref(pkt);
       continue;
+    }
+    if (live_) {
+      join_time(idx, pkt);
+      if (idx != sub_sel_ && !refresh_format(idx, pkt)) {
+        av_packet_unref(pkt);
+        continue;
+      }
+      out.format = live(idx).format;
     }
     out.pkt = pkt;
     out.stream_index = idx;

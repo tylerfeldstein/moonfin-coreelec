@@ -139,4 +139,20 @@ struct TrackInfo {
        commentary = false, original = false, dub = false;
 };
 
+// A stream that took over from the selected one while a live title plays: the
+// server went over to another source inside the same connection. Everything a
+// module needs to open for it.
+struct StreamFormat {
+  StreamFormat() : codecpar(avcodec_parameters_alloc()) {}
+  ~StreamFormat() { avcodec_parameters_free(&codecpar); }
+  StreamFormat(const StreamFormat &) = delete;
+  StreamFormat &operator=(const StreamFormat &) = delete;
+
+  int index = -1;
+  AVCodecParameters *codecpar;
+  AVRational time_base{1, 90000};
+  VideoInfo video;                // for a video stream
+  std::vector<TrackInfo> tracks;  // every stream of the title as it is now
+};
+
 }  // namespace maml

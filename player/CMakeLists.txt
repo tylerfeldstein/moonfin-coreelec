@@ -181,6 +181,15 @@ if(MAML_BUILD_TESTS)
                      --build ${CMAKE_CURRENT_BINARY_DIR} --media ${MAML_SHAPES_MEDIA_DIR}
                      --out ${CMAKE_CURRENT_BINARY_DIR}/g1-shapes)
     set_tests_properties(title_shapes PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+
+    # Live television that changes its source while it plays. Skipped without
+    # the clips of test/e2e/make_live_clips.sh.
+    set(MAML_LIVE_MEDIA_DIR /out/media/live CACHE PATH "Clips from test/e2e/make_live_clips.sh")
+    add_test(NAME live_sources
+             COMMAND ${MAML_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test/e2e/run_live.py
+                     --build ${CMAKE_CURRENT_BINARY_DIR} --media ${MAML_LIVE_MEDIA_DIR}
+                     --out ${CMAKE_CURRENT_BINARY_DIR}/live-sources)
+    set_tests_properties(live_sources PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
   endif()
 
   # amlplay against the real library build (stub or real modules) on the
