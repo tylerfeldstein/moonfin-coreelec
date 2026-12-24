@@ -447,6 +447,23 @@ static void test_cec_keys(void) {
               fake_cec_count_named("set_active_source") == 1, "TV standby -> sleep, then wake");
     fake_run_tasks();
     fake_key_clear();
+    // Power pressed while the box is still closing down for that: it stays awake (the adapter is never closed), and the
+    // TV comes back on.
+    fake_cec_calls_clear();
+    int ready_before = count_cec_events("\"type\":\"ready\"");
+    fake_cec_command(CECDEVICE_TV, CECDEVICE_BROADCAST, CEC_OPCODE_STANDBY);
+    fake_sleep_ms(10);
+    for (int i = 0; i < 2; i++) {
+        key_edge("UR02 Keyboard", 116, 0x1008ff2a, true, NULL);
+        key_edge("UR02 Keyboard", 116, 0x1008ff2a, false, NULL);
+    }
+    wait_cec_calls(2, 1000);
+    fake_sleep_ms(350);
+    CHECK(fake_cec_count_named("standby") == 0 && fake_cec_count_named("power_on") == 1 &&
+              fake_cec_count_named("set_active_source") == 1 && count_cec_events("\"type\":\"ready\"") == ready_before,
+          "TV standby, then Power -> stays on, TV on again");
+    fake_run_tasks();
+    fake_key_clear();
 
     // App methods.
     char sum[512];

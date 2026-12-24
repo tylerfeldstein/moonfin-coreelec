@@ -324,7 +324,9 @@ static void close_adapter(struct cec_plugin *p) {
 
 // Stop playback, put the box to sleep and return once it is awake again with the adapter open. Kodi closes the
 // adapter for a sleep too: the kernel's CEC driver answers the bus and wakes the box while it is closed.
-// Returns false if the box did not sleep.
+// Power pressed while the box is still closing down because the TV went off means "on again", not a second "off": the
+// box then stays awake. After Power itself, more presses are the same one repeated.
+// Returns whether the TV is to be turned on now: not if the box should have slept and did not.
 static bool sleep_box(struct cec_plugin *p, bool tv_too) {
     pthread_mutex_lock(&p->lock);
     bool stale = p->slept_at != 0 && now_ms() - p->slept_at < (p->test_mode ? 300 : 5000);
@@ -335,7 +337,18 @@ static bool sleep_box(struct cec_plugin *p, bool tv_too) {
     moonfin_key_inject("cec", stop->evdev, stop->keysym, true, stop->logical);
     moonfin_key_inject("cec", stop->evdev, stop->keysym, false, stop->logical);
     if (tv_too) libcec_standby_devices(p->conn, CECDEVICE_TV);
-    if (!p->test_mode) usleep(2000000);  // the player closes and reports its position
+    usleep(p->test_mode ? 50000 : 2000000);  // the player closes and reports its position
+    if (!tv_too) {
+        pthread_mutex_lock(&p->lock);
+        bool on_again = false;
+        for (int i = 0; i < p->n_jobs; i++) on_again |= p->jobs[i] == JOB_SLEEP_ALL;
+        if (on_again) p->slept_at = now_ms();  // the presses still waiting are then dropped as repeats
+        pthread_mutex_unlock(&p->lock);
+        if (on_again) {
+            LOG("sleep: Power was pressed, staying on\n");
+            return true;
+        }
+    }
     close_adapter(p);
 
     uint64_t before = asleep_ms();

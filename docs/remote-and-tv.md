@@ -28,7 +28,8 @@ If a button does nothing, add `MOONFIN_KEYLOG=/tmp/keys.log` to the same file, r
 The behaviour is the one Kodi has on a fresh CoreELEC:
 
 - The power button turns the TV off and puts the box to sleep. The next press wakes both, and the TV switches to the box.
-- When you turn the TV off with its own remote, the film stops, your place is saved, and the box goes to sleep.
+- Over infrared, the power button has to see the box to wake it. Over Bluetooth it doesn't, but CoreELEC doesn't let the Bluetooth chip wake the box. [The kernel fixes](kernel.md) change that.
+- When you turn the TV off with its own remote, the film stops, your place is saved, and the box goes to sleep. If you press the power button on the box's remote right after that, the box stays on and the TV comes back.
 - When the box starts, it wakes the TV and takes the input. Restarting only Moonfin does not.
 
 This needs HDMI-CEC turned on in the TV, and in the receiver if there is one between them. TV makers have their own names for it, such as Anynet+, Simplink or Bravia Sync.
