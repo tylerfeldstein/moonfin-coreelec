@@ -1,41 +1,133 @@
+<div align="center">
+
 # Moonfin on CoreELEC
 
-[Moonfin](https://github.com/Moonfin-Client/Moonfin-Core) is a client for Jellyfin and other media servers. This repository builds it for [CoreELEC](https://coreelec.org) and puts it on a TV box, where it starts in place of Kodi. It draws straight on the screen, plays through the box's own Amlogic decoder, and sends Dolby Vision, HDR10+ and Dolby Atmos or DTS-HD sound on to the TV and receiver untouched.
+**A Jellyfin client that starts in place of Kodi, on the TV box you already have.**<br>
+4K, Dolby Vision, HDR10+ and lossless sound go to your TV and receiver as they are in the file.
 
-It was made for the Ugoos AM9 Pro (Amlogic S905X5), and that is the only box it has been tried on.
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a-coffee-ffdd00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/tylerfeldstein)
+[![Donate with Bitcoin](https://img.shields.io/badge/Donate-Bitcoin-f7931a?logo=bitcoin&logoColor=white)](https://tylerfeldstein.us/?tip=1)
+[![Hire me](https://img.shields.io/badge/hire-me-0a7ea4)](https://tylerfeldstein.us)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+[![Moonfin 3.2.0](https://img.shields.io/badge/Moonfin-3.2.0-7b5ea7)](https://github.com/Moonfin-Client/Moonfin-Core)
+[![CoreELEC 22](https://img.shields.io/badge/CoreELEC-22-1793d1)](https://coreelec.org)
 
-This is an unofficial project. The people behind Moonfin and CoreELEC have nothing to do with it, so please bring problems here and not to them.
+[Install](#install) · [Guides](#guides) · [Commands](#every-command) · [Troubleshooting](docs/troubleshooting.md) · [Credits](#credits) · [Donate](#donate)
+
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.svg">
+  <img src="docs/images/overview-light.svg" alt="The media server sends the file to the box as it is. On the box, Moonfin shows the menus, the player reads the file, and the Amlogic decoder makes the picture. HDMI carries both on to the receiver and the TV.">
+</picture>
+
+[Moonfin](https://github.com/Moonfin-Client/Moonfin-Core) is a client for Jellyfin and other media servers. This repository builds it for [CoreELEC](https://coreelec.org) and puts it on the box. It draws straight on the screen, without a desktop underneath, and plays through the box's own Amlogic decoder.
+
+> [!NOTE]
+> This is an unofficial project. The people behind Moonfin and CoreELEC have nothing to do with it, so please bring problems [here](https://github.com/tylerfeldstein/moonfin-coreelec/issues) and not to them.
+
+## What you get
+
+| | |
+|---|---|
+| **Picture** | HEVC, H.264, AV1, MPEG-2 and VC-1 up to 4K at 60 Hz, in SDR, HDR10, HDR10+, HLG and [Dolby Vision](docs/dolby-vision.md) |
+| **Sound** | TrueHD, Dolby Digital Plus, DTS and DTS-HD, with or without Atmos, sent on untouched |
+| **Motion** | The TV changes to the film's own frame rate and back |
+| **Remote** | The box's remote over Bluetooth and infrared, or the TV's remote through HDMI-CEC |
+| **Power** | One button for the box, the TV and the receiver, to sleep and to wake |
+| **Live TV** | Channels and guide from your server. The player keeps going when an IPTV server changes the source |
+| **The way back** | One command brings Kodi back as you left it |
 
 ## What you need
 
-- A box that runs CoreELEC 22 from the "Amlogic-no" images. Other boxes with the S905X5 may work, but nobody has tried one. Older chips use a different CoreELEC image and will not work.
-- A TV that takes 3840x2160 at 60 Hz. Moonfin draws its menus in that mode. Films switch the TV to their own frame rate.
-- A media server. All testing was done with Jellyfin 12. Moonfin itself also supports Emby, Plex and Silo.
-- A computer to build on: a Mac with Apple silicon, or an ARM64 Linux machine. It needs Docker, Git, Python 3 and rsync, and about 10 GB of free disk space, or 20 GB if you also build the [kernel fixes](docs/kernel.md). A PC with an Intel or AMD processor will not do, because the build runs ARM64 programs.
+| | Needed | Good to know |
+|---|---|---|
+| **Box** | A Ugoos AM9 Pro (Amlogic S905X5) with CoreELEC 22, "Amlogic-no" | The only box this was tried on. Others with the S905X5 may work. Older chips use another CoreELEC image and will not |
+| **TV** | 3840x2160 at 60 Hz | Moonfin draws its menus in that mode |
+| **Server** | Jellyfin, Emby, Plex or Silo | All testing was done with Jellyfin 12 |
+| **Computer** | A Mac with Apple silicon, or an ARM64 Linux machine | A PC with an Intel or AMD processor will not do: the build runs ARM64 programs |
+| **Disk space** | 10 GB on the computer, 600 MB on the box | 20 GB on the computer if you also build the [kernel fixes](docs/kernel.md) |
 
-There is no ready-made download. Moonfin has to be built against the exact libraries of your CoreELEC version, and some of what goes into the build may not be passed on by others. Your computer does the building, and one command starts it.
+<details>
+<summary><b>Get the tools on your computer</b> (Docker, Git, Python 3, rsync)</summary>
 
-## 1. Prepare the box
+**On a Mac**, this installs Git and Python 3. A Mac already has an rsync:
 
-If the box still runs Android, read [Installing CoreELEC on the AM9 Pro](docs/coreelec-on-the-am9-pro.md) first.
+```bash
+xcode-select --install
+```
 
-Use a CoreELEC release and not a nightly. A nightly box updates itself almost every day, and after each update Moonfin has to be built again ([why](docs/updating.md)). Take `22.0-Piers_rc2` from the [CoreELEC releases page](https://github.com/CoreELEC/CoreELEC/releases). My own box runs the nightly of 24 December 2026, so that is the version I have used daily. For `22.0-Piers_rc2` I have checked that everything builds, and an earlier build of Moonfin ran on it.
+For Docker, install [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/) and start it. In its settings, under Resources, give it at least 8 GB of memory.
 
-Start the box once with Kodi, and do these things there:
+**On Debian or Ubuntu for ARM64:**
 
-1. Connect the network, and pair the remote if it uses Bluetooth. The pairing belongs to CoreELEC, so Moonfin will find it.
-2. In the CoreELEC settings, under Services, turn on SSH.
-3. Note the IP address, shown in the CoreELEC settings under Connections.
+```bash
+sudo apt install git python3 rsync docker.io
+```
 
-The build reads from the box over SSH and signs in with a key. If you don't have a key yet, make one with `ssh-keygen`. Then copy it to the box, with your own address in place of this one:
+```bash
+sudo usermod -aG docker "$USER"
+```
+
+Sign out and in again after the second command.
+
+**Check it.** This must answer `aarch64`:
+
+```bash
+docker info -f '{{.Architecture}}'
+```
+
+</details>
+
+<details>
+<summary><b>Why is there no download?</b></summary>
+
+Moonfin has to be built against the exact libraries of your CoreELEC version, and some of what goes into the build belongs to Amlogic and Arm and may not be passed on by others. So your computer does the building. One command starts it, and it takes minutes.
+
+</details>
+
+## Install
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/steps-dark.svg">
+  <img src="docs/images/steps-light.svg" alt="Prepare the box, get this repository, build, install, play. The first and last happen at the box, the others on your computer.">
+</picture>
+
+Commands are for a terminal on **your computer** unless it says otherwise. Replace `192.168.1.50` with the address of your box everywhere.
+
+### 1. Prepare the box
+
+> [!TIP]
+> If the box still runs Android, start with [Installing CoreELEC on the AM9 Pro](docs/coreelec-on-the-am9-pro.md) and come back.
+
+> [!IMPORTANT]
+> Use a CoreELEC release and not a nightly. A nightly box updates itself almost every day, and after each update Moonfin has to be built again ([why](docs/updating.md#nightlies)). Take `22.0-Piers_rc2` from the [CoreELEC releases](https://github.com/CoreELEC/CoreELEC/releases/tag/22.0-Piers_rc2).
+
+Start the box with Kodi once, and do this there:
+
+- [ ] Connect the network, and pair the remote if it uses Bluetooth. The pairing belongs to CoreELEC, so Moonfin will find it.
+- [ ] In the CoreELEC settings, under **Services**, turn on **SSH** and choose a password.
+- [ ] Note the IP address, shown in the CoreELEC settings under **Connections**.
+
+The build signs in to the box with a key. If you don't have one yet, make it, and press Enter at each question:
+
+```bash
+ssh-keygen -t ed25519
+```
+
+Copy it to the box. This asks for the password you chose a moment ago:
 
 ```bash
 ssh-copy-id root@192.168.1.50
 ```
 
-CoreELEC asks for the password you set when you turned SSH on. After that, `ssh root@192.168.1.50` should work without a password.
+Now this has to answer without a password:
 
-## 2. Get this repository
+```bash
+ssh root@192.168.1.50 uptime
+```
+
+### 2. Get this repository
 
 ```bash
 git clone https://github.com/tylerfeldstein/moonfin-coreelec.git
@@ -49,15 +141,19 @@ cd moonfin-coreelec
 cp box.conf.example box.conf
 ```
 
-Open `box.conf` in an editor and put in the address of your box. If your key has a name of its own, add it there too.
+Open `box.conf` in an editor and put in the address of your box:
 
-Now let it look at the box and at your computer:
+```ini
+BOX=root@192.168.1.50
+```
+
+Then let it look at the box and at your computer. This changes nothing:
 
 ```bash
 ./moonfin check
 ```
 
-It changes nothing. You should see something like this:
+You should see something like this:
 
 ```text
 Docker         ARM64, running
@@ -69,34 +165,47 @@ HDMI address   2.1.0.0
 Services       moonfin inactive, kodi active
 ```
 
-If a line says something is missing, sort that out before you go on. [Troubleshooting](docs/troubleshooting.md) covers the usual ones.
+If a line says that something is missing, sort that out first. [Troubleshooting](docs/troubleshooting.md#check-or-install-cannot-reach-the-box) covers the usual ones.
 
-## 3. Build Moonfin
+### 3. Build
 
 ```bash
 ./moonfin build
 ```
 
-The build copies the libraries of your CoreELEC version from the box, and downloads the sources of Moonfin, Flutter and flutter-pi from their own projects. It then adds the changes in this repository and compiles everything in a Docker container. On my Mac (Apple M3 Max) the first build took about 5 minutes, downloads included. An older Mac or a slow connection needs longer.
+It copies the libraries of your CoreELEC version from the box, downloads the sources of Moonfin, Flutter and flutter-pi from their own projects, adds the changes in this repository, and compiles everything in a Docker container. The first build took about 5 minutes on my Mac (Apple M3 Max), downloads included. The last line says that it worked:
 
-Everything it makes goes into the folder `build/`, and into a container named `moonfin-build`. The box is only read from.
+```text
+Moonfin 3.2.0 for CoreELEC 8ab33422 is in build/release (445 files)
+```
 
-## 4. Install it
+Everything goes into the folder `build/` and a container named `moonfin-build`. The box is only read from.
+
+### 4. Install
 
 ```bash
 ./moonfin install
 ```
 
-This copies Moonfin to the box, stops Kodi and starts Moonfin. The TV shows Moonfin's welcome screen after a few seconds, and from now on the box starts with it.
+```text
+copying 172M to the box
+Moonfin 3.2.0 is running (release d2ca9e761560).
+```
 
-Add your server and sign in with the remote. There is a keyboard on the screen, and Jellyfin's Quick Connect saves you typing a password.
+This stops Kodi and starts Moonfin, which also starts with the box from now on. After a few seconds the TV shows Moonfin's welcome screen.
 
-## 5. Play something
+### 5. Play
 
-Start with a film you know, and check the TV's own information panel to see which picture format it received. HDR10, HDR10+ and HLG need nothing more. Two things may need another step:
+1. Choose your server if it is in the list, or **Add Server** and **Server Address**. Type the address as you would in a browser, with `https://` or `http://` and the port. With Jellyfin that is usually `http://` + the server's address + `:8096`.
+2. Sign in. Jellyfin's Quick Connect saves you typing a password with the remote.
+3. Start a film you know, and look at the TV's own information panel to see which picture format arrived.
 
-- Dolby Vision titles play as HDR10 until the box has a Dolby Vision module, which I can't include here. [Dolby Vision](docs/dolby-vision.md) explains why and what to do.
-- Dolby Vision discs with two video layers (profile 7) can go black after you jump to another place, and the box can crash when the TV goes off and on. The fixes for that are in the kernel, and are an extra step that you can take or leave: [The kernel fixes](docs/kernel.md).
+HDR10, HDR10+ and HLG need nothing more. Two things may need another step:
+
+| You want | Do this |
+|---|---|
+| Dolby Vision instead of HDR10 | Add the module that CoreELEC needs for it: [Dolby Vision](docs/dolby-vision.md) |
+| Clean jumps in films with two Dolby Vision layers, and waking the box over Bluetooth | Install [the kernel fixes](docs/kernel.md). They are optional |
 
 ## Going back to Kodi
 
@@ -104,24 +213,45 @@ Start with a film you know, and check the TV's own information panel to see whic
 ./moonfin remove
 ```
 
-Kodi starts again and your Kodi settings are as you left them. Your Moonfin sign-in stays on the box in `/storage/moonfin/data` in case you come back. Delete that folder if you don't want it.
+Kodi starts again with your settings as you left them. If you installed the kernel fixes, take those out as well and restart the box:
 
-If you installed the kernel fixes, `./moonfin kernel remove` takes those out as well.
+```bash
+./moonfin kernel remove
+```
 
-## More
+```bash
+ssh root@192.168.1.50 reboot
+```
 
-| Page | What it is for |
-|---|---|
-| [Installing CoreELEC on the AM9 Pro](docs/coreelec-on-the-am9-pro.md) | Getting from Android to CoreELEC |
-| [Remote, TV and receiver](docs/remote-and-tv.md) | What each button does, sleep and wake, HDMI-CEC |
-| [Picture and sound](docs/picture-and-sound.md) | Which formats play directly, and what is converted |
-| [Dolby Vision](docs/dolby-vision.md) | What works without the module, and where it goes |
-| [The kernel fixes](docs/kernel.md) | What they repair, how to install them and how to undo them |
-| [Updating](docs/updating.md) | A new CoreELEC, or a new version of this repository |
-| [Troubleshooting](docs/troubleshooting.md) | A black screen, no sound, a build that stops |
-| [Settings](docs/settings.md) | The variables you can set, and where the files are |
-| [How it works](docs/how-it-works.md) | The parts, and which file does what |
-| [Changing the code](docs/changing-the-code.md) | Tests, patches, and moving to a newer Moonfin |
+Your Moonfin sign-in stays on the box in case you come back. To delete that too:
+
+```bash
+ssh root@192.168.1.50 rm -r /storage/moonfin/data
+```
+
+## Every command
+
+| Command | What it does | Changes the box |
+|---|---|:---:|
+| `./moonfin check` | Looks at the box and at your computer | no |
+| `./moonfin build` | Builds for the CoreELEC version on the box | no |
+| `./moonfin build FILE.tar` | Builds for the version in a CoreELEC update file | no |
+| `./moonfin install` | Installs the last build and starts it | yes |
+| `./moonfin remove` | Removes Moonfin and starts Kodi | yes |
+| `./moonfin log` | Follows the log. <kbd>Ctrl</kbd>+<kbd>C</kbd> stops it | no |
+| `./moonfin test` | Runs the tests on your computer | no |
+| `./moonfin kernel build` | Builds the [kernel fixes](docs/kernel.md) | no |
+| `./moonfin kernel install` | Installs them. They start with the next restart | yes |
+| `./moonfin kernel remove` | Puts CoreELEC's own kernel back | yes |
+
+## Guides
+
+| Setting up | Using it | Behind it |
+|---|---|---|
+| [CoreELEC on the AM9 Pro](docs/coreelec-on-the-am9-pro.md)<br>From Android to CoreELEC | [Remote, TV and receiver](docs/remote-and-tv.md)<br>Buttons, sleep and wake, HDMI-CEC | [How it works](docs/how-it-works.md)<br>The parts, and which file does what |
+| [Dolby Vision](docs/dolby-vision.md)<br>With and without the module | [Picture and sound](docs/picture-and-sound.md)<br>What plays as it is | [Changing the code](docs/changing-the-code.md)<br>Tests, patches, a newer Moonfin |
+| [The kernel fixes](docs/kernel.md)<br>What they repair, how to undo them | [Settings](docs/settings.md)<br>Every variable, with commands | [Updating](docs/updating.md)<br>A new CoreELEC or a new version |
+| | [Troubleshooting](docs/troubleshooting.md)<br>Black screen, no sound, a build that stops | |
 
 ## What is missing
 
@@ -131,6 +261,59 @@ If you installed the kernel fixes, `./moonfin kernel remove` takes those out as 
 - The volume buttons control the TV or receiver over HDMI-CEC. Moonfin has no volume of its own here.
 - Downloads for watching offline are untested.
 
-## Licenses
+## Credits
+
+Most of what you see and hear is the work of other people. This repository is the part in between.
+
+| Project | What it does here |
+|---|---|
+| [Moonfin](https://github.com/Moonfin-Client/Moonfin-Core) | The app itself: every screen and every button |
+| [CoreELEC](https://github.com/CoreELEC/CoreELEC) | The system on the box, with the kernel and the drivers for Amlogic chips |
+| [flutter-pi](https://github.com/ardera/flutter-pi) and [flutter-ci](https://github.com/ardera/flutter-ci) | Run a Flutter app without a desktop, and build the engine for it |
+| [Kodi](https://github.com/xbmc/xbmc) | Parts of the player were adapted from its Amlogic player |
+| [FFmpeg](https://ffmpeg.org) | Reads the files, and decodes the sound that isn't passed on |
+| [Flutter](https://github.com/flutter/flutter) | What Moonfin is written with |
+| [libcec](https://github.com/Pulse-Eight/libcec) | Talks to the TV and receiver |
+| [BlueZ](https://github.com/bluez/bluez) | Bluetooth, and the program one of the kernel fixes changes |
+| [Jellyfin](https://github.com/jellyfin/jellyfin) | The server all of this was tested with |
+
+scm2ejm wrote one of the [kernel fixes](docs/kernel.md). [dangerouslaser](https://github.com/dangerouslaser/ugoos-am9-pro-coreelec-emmc) wrote the script that puts CoreELEC on the AM9 Pro's internal storage.
+
+## Donate
+
+> [!IMPORTANT]
+> **Please give to the projects above first.** Without them there would be nothing here to install. If you have one coffee to give, give it to them, and star their repositories while you are there.
+
+| Give to them first | How |
+|---|---|
+| **Moonfin** | [Buy them a coffee](https://www.buymeacoffee.com/moonfin) |
+| **flutter-pi** | [Sponsor ardera on GitHub](https://github.com/sponsors/ardera) |
+| **Kodi** | [Donate to Team Kodi](https://kodi.tv/contribute/donate) |
+| **FFmpeg** | [Donate to FFmpeg](https://ffmpeg.org/donations.html) |
+| **Jellyfin** | [Contribute](https://jellyfin.org/contribute/), with code, translations or money |
+| **CoreELEC** | They don't take donations: "We are doing this for fun not for profit." Help on [their forum](https://discourse.coreelec.org), or test a release and report what you find |
+
+Still have some change left? Then this is my part. It's free, and it stays that way. My bank account is open source too: anyone can look, and there's not much to see. If this earned a place on your TV, buy me a coffee, or toss a few sats my way. It keeps me fed, and it keeps me tinkering until someone hires me.
+
+Better yet, hire me. My TV box has steady work; I'd like some too. I taught a TV box to run an app that was never made for it, down to the kernel, for fun, so imagine what I'd do for a salary: [tylerfeldstein.us](https://tylerfeldstein.us).
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="https://buymeacoffee.com/tylerfeldstein"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" height="50"></a><br>
+      <b>By card</b><br>
+      <sub>No account needed</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="https://tylerfeldstein.us/?tip=1"><img src=".github/donate-bitcoin.svg" alt="Donate Bitcoin" height="50"></a><br>
+      <b>With Bitcoin</b><br>
+      <sub>Anonymous. Any wallet or exchange, Coinbase included</sub>
+    </td>
+  </tr>
+</table>
+
+## License
 
 This repository is under the [GPL, version 3](LICENSE), as Moonfin is. The player in `player/` has parts that were adapted from Kodi, and `shell/` works with flutter-pi, which has the MIT license. [NOTICE](NOTICE) lists what comes from where.
+
+Dolby Vision, Dolby Atmos and Dolby TrueHD are trademarks of Dolby Laboratories. This repository contains nothing made by Dolby.

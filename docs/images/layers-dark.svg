@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 440" width="1160" height="440" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" role="img" aria-label="What the TV gets from a Dolby Vision title, with and without the Dolby Vision module">
+<title>What the TV gets from a Dolby Vision title, with and without the Dolby Vision module</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#7d8590"/></marker><marker id="blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#58a6ff"/></marker><marker id="purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#bc8cff"/></marker><marker id="green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#3fb950"/></marker><marker id="amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#d29922"/></marker><marker id="red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#f85149"/></marker></defs>
+<rect width="1160" height="440" rx="14" fill="#0d1117"/>
+<text x="150" y="34" font-size="15" fill="#9198a1" font-weight="600" text-anchor="middle">In the file</text>
+<text x="575" y="34" font-size="15" fill="#9198a1" font-weight="600" text-anchor="middle">On the box</text>
+<text x="1010" y="34" font-size="15" fill="#9198a1" font-weight="600" text-anchor="middle">On the TV</text>
+<rect x="24" y="54" width="252" height="74" rx="12" fill="#0c2d6b" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="150.0" y="87.0" font-size="17" fill="#e6edf3" font-weight="600" text-anchor="middle">Base layer</text>
+<text x="150.0" y="111.0" font-size="13.5" fill="#e6edf3" font-weight="400" text-anchor="middle">the HDR10 picture</text>
+<rect x="24" y="142" width="252" height="74" rx="12" fill="#3c1e70" stroke="#bc8cff" stroke-width="1.5"/>
+<text x="150.0" y="175.0" font-size="17" fill="#e6edf3" font-weight="600" text-anchor="middle">Dolby Vision data</text>
+<text x="150.0" y="199.0" font-size="13.5" fill="#e6edf3" font-weight="400" text-anchor="middle">a recipe for every scene</text>
+<rect x="24" y="230" width="252" height="74" rx="12" fill="#3c1e70" stroke="#bc8cff" stroke-width="1.5"/>
+<text x="150.0" y="263.0" font-size="17" fill="#e6edf3" font-weight="600" text-anchor="middle">Second layer</text>
+<text x="150.0" y="287.0" font-size="13.5" fill="#e6edf3" font-weight="400" text-anchor="middle">only in profile 7</text>
+<rect x="420" y="54" width="310" height="250" rx="12" fill="#161b22" stroke="#bc8cff" stroke-width="1.5"/>
+<text x="575" y="158" font-size="18" fill="#e6edf3" font-weight="650" text-anchor="middle">With dovi.ko</text>
+<text x="575" y="184.0" font-size="14" fill="#9198a1" font-weight="400" text-anchor="middle">everything is put together</text>
+<text x="575" y="204.3" font-size="14" fill="#9198a1" font-weight="400" text-anchor="middle">for your TV</text>
+<path d="M276 91 L416 91" fill="none" stroke="#58a6ff" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#blue)"/>
+<path d="M276 179 L416 179" fill="none" stroke="#bc8cff" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#purple)"/>
+<path d="M276 267 L416 267" fill="none" stroke="#bc8cff" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#purple)"/>
+<path d="M730 179 L876 179" fill="none" stroke="#bc8cff" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#purple)"/>
+<rect x="880" y="134" width="256" height="90" rx="12" fill="#3c1e70" stroke="#bc8cff" stroke-width="1.5"/>
+<text x="1008.0" y="175.0" font-size="19" fill="#e6edf3" font-weight="600" text-anchor="middle">Dolby Vision</text>
+<text x="1008.0" y="199.0" font-size="13.5" fill="#e6edf3" font-weight="400" text-anchor="middle">the full picture</text>
+<rect x="420" y="332" width="310" height="80" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="575" y="366" font-size="17" fill="#e6edf3" font-weight="650" text-anchor="middle">Without the module</text>
+<text x="575" y="390" font-size="14" fill="#9198a1" font-weight="400" text-anchor="middle">only the base layer is used</text>
+<path d="M24 91 L10 91 L10 372 L416 372" fill="none" stroke="#58a6ff" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#blue)" stroke-dasharray="7 5"/>
+<path d="M730 372 L876 372" fill="none" stroke="#58a6ff" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#blue)"/>
+<rect x="880" y="328" width="256" height="88" rx="12" fill="#0c2d6b" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="1008.0" y="368.0" font-size="19" fill="#e6edf3" font-weight="600" text-anchor="middle">HDR10</text>
+<text x="1008.0" y="392.0" font-size="13.5" fill="#e6edf3" font-weight="400" text-anchor="middle">wrong colours with profile 5</text>
+</svg>

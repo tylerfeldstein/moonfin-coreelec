@@ -1,5 +1,7 @@
 # Changing the code
 
+[Back to the start](../README.md) · See also: [How it works](how-it-works.md)
+
 ## Tests
 
 ```bash
@@ -8,13 +10,51 @@
 
 This runs the tests of the plugins, the input script, the Dart packages and the player on your computer. It needs a finished `./moonfin build`, but no box. The tests of the patches for Moonfin run in every build.
 
-The box's hardware is replaced by stand-ins in these tests. How a film really looks and sounds has to be tried on the box.
+> [!NOTE]
+> The box's hardware is replaced by stand-ins in these tests. How a film really looks and sounds has to be tried on the box.
 
 ## Changing the player, the plugins or the start-up files
 
-Change the files in `player/`, `shell/` or `install/`, then build and install again. A build repeats every step, but the ones with no changes are short.
+| To change | Work in |
+|---|---|
+| How films are read, decoded, shown and heard | `player/` |
+| The remote, HDMI-CEC, the drawing | `shell/plugin/`, `shell/patches/`, `shell/keymap/` |
+| How Moonfin is started and installed | `install/` |
+| The diagrams in this guide | `docs/images/draw.py` |
 
-To try the player without Moonfin, copy `amlplay` and `libmoonfin_aml.so` from the container's `/build/player` to the box, stop Moonfin, and start `amlplay` with a file. Without a file it lists its options.
+Then build and install again. A build repeats every step, but the ones with no changes are short.
+
+```bash
+./moonfin build && ./moonfin install
+```
+
+### Try the player without Moonfin
+
+`amlplay` is the player as a command. Take it and its library out of the container:
+
+```bash
+docker cp moonfin-build:/build/player/amlplay build/ && docker cp -L moonfin-build:/build/player/libmoonfin_aml.so build/
+```
+
+Copy both to the box with a film of your own, here `film.mkv`:
+
+```bash
+ssh root@192.168.1.50 mkdir -p /tmp/play && scp build/amlplay build/libmoonfin_aml.so film.mkv root@192.168.1.50:/tmp/play/
+```
+
+`/tmp` is in the box's memory, so take a short clip. Stop Moonfin and play it:
+
+```bash
+ssh -t root@192.168.1.50 'systemctl stop moonfin; cd /tmp/play && LD_LIBRARY_PATH=. ./amlplay film.mkv'
+```
+
+Clean up and start Moonfin again:
+
+```bash
+ssh root@192.168.1.50 'rm -r /tmp/play; systemctl start moonfin'
+```
+
+Without a file, `amlplay` lists its options.
 
 ## Changing a patch for Moonfin
 

@@ -1,21 +1,13 @@
 # How it works
 
+[Back to the start](../README.md) · See also: [Changing the code](changing-the-code.md), [Picture and sound](picture-and-sound.md)
+
 Moonfin is written with Flutter, and on Linux it expects a desktop: a window system, a media player library, and services for files and passwords. CoreELEC has none of these. This repository puts something in the place of each.
 
-```text
-   Moonfin (Flutter)                          app/patches
-      |  menus, controls, subtitles     |  "play this", "pause", ...
-      v                                 v
-   flutter-pi                        libmoonfin_aml
-   shell/patches, shell/plugin       player/
-      |                                 |
-      |  graphics layer                 |  video layer, sound
-      v                                 v
-   the Amlogic display and decoder drivers in CoreELEC's kernel
-      |
-      v
-   HDMI
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/architecture-dark.svg">
+  <img src="images/architecture-light.svg" alt="Moonfin shows its menus through flutter-pi and plays through libmoonfin_aml. Both use the display, decoder and sound drivers in CoreELEC's kernel, which feed HDMI.">
+</picture>
 
 ## The parts
 
@@ -27,11 +19,40 @@ Moonfin is written with Flutter, and on Linux it expects a desktop: a window sys
 
 Live television needs one more thing from it. An IPTV server can go over to another source for the same channel without closing the connection. The time stamps then jump, and the sound may appear, disappear or change its format. The player lets the time run on across such a jump, and opens the decoder or the sound output again when the new source needs it. The log has a line beginning with `live:` for each of these.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/live-dark.svg">
+  <img src="images/live-light.svg" alt="Source A's clock says 0:01:15 when the server changes to source B, whose clock says 4:17:20. The player goes on with 0:01:16.">
+</picture>
+
 **The patches for Moonfin** in [app/patches](../app/patches) tell it that it runs on a CoreELEC box. They connect its player screen to the library, describe to the server what the box can play, and turn off what can't work here. Each patch begins with what it does and why.
 
 **The start-up files** are in [install](../install). `moonfin.service` starts `moonfin-run`, which waits for the TV to offer its 4K mode and then starts flutter-pi. `moonfin-hdmi-watch` runs beside it and helps when the TV or receiver does not lock on to the signal.
 
 ## The build
+
+```mermaid
+flowchart LR
+    subgraph box["Your box"]
+        L["CoreELEC's libraries"]
+    end
+    subgraph web["Downloaded, at fixed versions"]
+        M["Moonfin"]
+        P["flutter-pi"]
+        FL["Flutter and its engine"]
+    end
+    subgraph repo["This repository"]
+        AP["app/patches"]
+        SP["shell/"]
+        PL["player/"]
+    end
+    subgraph docker["Container moonfin-build"]
+        C["Compile and test"]
+    end
+    box --> docker
+    web --> docker
+    repo --> docker
+    docker --> R["build/release"] -- "./moonfin install" --> T["/storage/moonfin<br>on the box"]
+```
 
 `./moonfin build` runs these in turn:
 
@@ -53,5 +74,7 @@ The versions of everything that is downloaded are fixed in [versions.lock](../ve
 The finished program is linked to the libraries of one CoreELEC version, so a separate download would be needed for each, and for every nightly. The build also uses files that belong to Amlogic and Arm. CoreELEC may give them to you, but I can't pass them on.
 
 ## The sleep and wake cycle
+
+What you see of it is in [Remote, TV and receiver](remote-and-tv.md#sleep-and-wake). This is what happens inside.
 
 The box's power button reaches the HDMI-CEC plugin. It asks the player to stop, so that the server gets your place in the film, turns the TV off, and puts the box to sleep. On waking it opens HDMI-CEC again, turns the TV on and takes the input. If the TV is off when the box starts, flutter-pi runs without a screen until there is one.

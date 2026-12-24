@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="217" height="60" viewBox="0 0 217 60" role="img" aria-label="Donate Bitcoin">
+  <title>Donate Bitcoin</title>
+  <rect width="217" height="60" rx="8" fill="#f7931a"/>
+  <g transform="translate(33 30) rotate(14)">
+    <circle r="17" fill="#ffffff"/>
+    <rect x="-5.5" y="-14" width="3" height="5" fill="#f7931a"/>
+    <rect x="0.5" y="-14" width="3" height="5" fill="#f7931a"/>
+    <rect x="-5.5" y="9" width="3" height="5" fill="#f7931a"/>
+    <rect x="0.5" y="9" width="3" height="5" fill="#f7931a"/>
+    <text x="0" y="7.5" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#f7931a">B</text>
+  </g>
+  <text x="60" y="37" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#ffffff">Donate Bitcoin</text>
+</svg>

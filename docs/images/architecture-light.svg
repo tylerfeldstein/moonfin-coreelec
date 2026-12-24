@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 560" width="1160" height="560" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" role="img" aria-label="Moonfin draws through flutter-pi and plays through libmoonfin_aml; both use the drivers in CoreELEC&#x27;s kernel">
+<title>Moonfin draws through flutter-pi and plays through libmoonfin_aml; both use the drivers in CoreELEC&#x27;s kernel</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6e7781"/></marker><marker id="blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0969da"/></marker><marker id="purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8250df"/></marker><marker id="green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1a7f37"/></marker><marker id="amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9a6700"/></marker><marker id="red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#cf222e"/></marker></defs>
+<rect width="1160" height="560" rx="14" fill="#ffffff"/>
+<rect x="290" y="24" width="580" height="74" rx="12" fill="#fbefff" stroke="#8250df" stroke-width="1.5"/>
+<text x="580.0" y="57.0" font-size="19" fill="#1f2328" font-weight="600" text-anchor="middle">Moonfin</text>
+<text x="580.0" y="81.0" font-size="13.5" fill="#1f2328" font-weight="400" text-anchor="middle">written in Flutter, changed by app/patches</text>
+<path d="M440 98 L300 158" fill="none" stroke="#8250df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#purple)"/>
+<path d="M720 98 L860 158" fill="none" stroke="#8250df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#purple)"/>
+<text x="255" y="130" font-size="13.5" fill="#59636e" font-weight="400" text-anchor="middle">menus, controls, text subtitles</text>
+<text x="925" y="130" font-size="13.5" fill="#59636e" font-weight="400" text-anchor="middle">play, pause, jump, choose a track</text>
+<rect x="60" y="162" width="480" height="146" rx="12" fill="#f6f8fa" stroke="#0969da" stroke-width="1.5"/>
+<text x="300" y="190" font-size="18" fill="#1f2328" font-weight="650" text-anchor="middle">flutter-pi</text>
+<text x="300" y="212" font-size="13" fill="#59636e" font-weight="400" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" >shell/patches, shell/plugin</text>
+<rect x="80" y="230" width="140" height="60" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="150.0" y="256.0" font-size="14.5" fill="#1f2328" font-weight="600" text-anchor="middle">Remote</text>
+<text x="150.0" y="280.0" font-size="13.5" fill="#59636e" font-weight="400" text-anchor="middle">keys</text>
+<rect x="230" y="230" width="140" height="60" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="300.0" y="256.0" font-size="14.5" fill="#1f2328" font-weight="600" text-anchor="middle">HDMI-CEC</text>
+<text x="300.0" y="280.0" font-size="13.5" fill="#59636e" font-weight="400" text-anchor="middle">TV, volume</text>
+<rect x="380" y="230" width="140" height="60" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="450.0" y="256.0" font-size="14.5" fill="#1f2328" font-weight="600" text-anchor="middle">Player link</text>
+<text x="450.0" y="280.0" font-size="13.5" fill="#59636e" font-weight="400" text-anchor="middle">play, pause</text>
+<rect x="620" y="162" width="480" height="146" rx="12" fill="#f6f8fa" stroke="#0969da" stroke-width="1.5"/>
+<text x="860" y="190" font-size="18" fill="#1f2328" font-weight="650" text-anchor="middle">libmoonfin_aml</text>
+<text x="860" y="212" font-size="13" fill="#59636e" font-weight="400" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" >player/</text>
+<rect x="640" y="230" width="140" height="60" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="710.0" y="256.0" font-size="14.5" fill="#1f2328" font-weight="600" text-anchor="middle">Read</text>
+<text x="710.0" y="280.0" font-size="13.5" fill="#59636e" font-weight="400" text-anchor="middle">FFmpeg</text>
+<rect x="790" y="230" width="140" height="60" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="860.0" y="256.0" font-size="14.5" fill="#1f2328" font-weight="600" text-anchor="middle">Picture</text>
+<text x="860.0" y="280.0" font-size="13.5" fill="#59636e" font-weight="400" text-anchor="middle">decoder, HDR</text>
+<rect x="940" y="230" width="140" height="60" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="1010.0" y="256.0" font-size="14.5" fill="#1f2328" font-weight="600" text-anchor="middle">Sound</text>
+<text x="1010.0" y="280.0" font-size="13.5" fill="#59636e" font-weight="400" text-anchor="middle">untouched, PCM</text>
+<path d="M502 260 L616 260" fill="none" stroke="#0969da" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#blue)" stroke-dasharray="7 5"/>
+<path d="M300 308 L300 366" fill="none" stroke="#0969da" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#blue)"/>
+<path d="M860 308 L860 366" fill="none" stroke="#0969da" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#blue)"/>
+<text x="312" y="342" font-size="13.5" fill="#59636e" font-weight="400" text-anchor="start">graphics layer</text>
+<text x="872" y="342" font-size="13.5" fill="#59636e" font-weight="400" text-anchor="start">video layer and sound</text>
+<rect x="60" y="370" width="1040" height="90" rx="12" fill="#dafbe1" stroke="#1a7f37" stroke-width="1.5"/>
+<text x="580" y="402" font-size="18" fill="#1f2328" font-weight="650" text-anchor="middle">CoreELEC&#x27;s kernel</text>
+<text x="580" y="426" font-size="14" fill="#1f2328" font-weight="400" text-anchor="middle">display driver, video decoder, Dolby Vision, sound</text>
+<text x="580" y="447" font-size="13" fill="#59636e" font-weight="400" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" >kernel/patches (optional)</text>
+<path d="M580 460 L580 500" fill="none" stroke="#1a7f37" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#green)"/>
+<rect x="470" y="504" width="220" height="40" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="580.0" y="530.0" font-size="16" fill="#1f2328" font-weight="600" text-anchor="middle">HDMI</text>
+</svg>

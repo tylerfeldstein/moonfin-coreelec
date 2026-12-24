@@ -1,6 +1,11 @@
 # The kernel fixes
 
-This part is optional. Moonfin runs on CoreELEC's own kernel, and titles with one video layer play well with it. I found a few faults in CoreELEC's kernel and drivers while testing, and sent the repairs to CoreELEC. Until they are part of a CoreELEC release, you can build and install them from here.
+[Back to the start](../README.md) · See also: [Dolby Vision](dolby-vision.md), [Updating](updating.md)
+
+> [!NOTE]
+> This part is optional. Moonfin runs on CoreELEC's own kernel, and titles with one video layer play well with it.
+
+I found a few faults in CoreELEC's kernel and drivers while testing, and sent the repairs to CoreELEC. Until they are part of a CoreELEC release, you can build and install them from here.
 
 ## What they repair
 
@@ -13,15 +18,27 @@ This part is optional. Moonfin runs on CoreELEC's own kernel, and titles with on
 | The box can crash when the TV or receiver goes off and on | [common_drivers-0003](../kernel/patches/common_drivers-0003-lock-before-the-display-reset.patch), by scm2ejm | [common_drivers, pull request 72](https://github.com/CoreELEC/common_drivers/pull/72), merged on 24 December 2026 |
 | A Bluetooth remote can't wake the box, and after a long sleep it may not come back until the box is unplugged | [bluez-0001](../kernel/patches/bluez-0001-let-a-broadcom-chip-wake-the-host.patch), [linux-0001](../kernel/patches/linux-0001-bluetooth-finish-the-disconnect-before-a-sleep.patch), [common_drivers-0004](../kernel/patches/common_drivers-0004-no-power-key-after-a-bluetooth-wake.patch), and one kernel option turned off | [CoreELEC, pull request 448](https://github.com/CoreELEC/CoreELEC/pull/448), and [common_drivers, pull request 75](https://github.com/CoreELEC/common_drivers/pull/75) |
 
+<details>
+<summary><b>More about the Bluetooth fixes</b></summary>
+
 The Bluetooth fixes work together. CoreELEC never sets up the Bluetooth chip to wake the box; with the fixes it does. Before a sleep the box disconnects the remote, and the chip keeps listening for it at low power. A button press then wakes the box. The remote sometimes connects again by itself while the box is going to sleep. I haven't checked what happens if that connection drops during the sleep. I tested this with the remote of an AM9 Pro, whose power firmware listens to the Bluetooth chip. On another box the firmware may not.
 
 I tried leaving the remote connected instead. The chip then reports on the encrypted connection about every 30 seconds, and the first report woke the box. I think those reports are also why Bluetooth sometimes stopped working after a night of sleep, because nobody reads them while the box is asleep. That took several hours to show up, so I can't be sure yet that it is gone.
 
-Look at the pull requests before you start. If your CoreELEC version already has the fixes, you don't need this, and the build will stop because a patch no longer fits.
+</details>
+
+> [!TIP]
+> Look at the pull requests before you start. If your CoreELEC version already has the fixes, you don't need this, and the build will stop because a patch no longer fits.
 
 ## Before you install
 
-This replaces the kernel the box starts with. The installer keeps CoreELEC's kernel on the box, but if the new one does not start, you can't reach the box over SSH to put it back. Have a CoreELEC USB stick for your box at hand. [If the box does not start](#if-the-box-does-not-start) says what to do with it.
+> [!WARNING]
+> This replaces the kernel the box starts with. The installer keeps CoreELEC's kernel on the box, but if the new one does not start, you can't reach the box over SSH to put it back. Have a CoreELEC USB stick for your box at hand. [If the box does not start](#if-the-box-does-not-start) says what to do with it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/flash-dark.svg">
+  <img src="images/flash-light.svg" alt="The boot partition holds kernel.img with the fixes, which starts, and kernel.stock, CoreELEC's own. The remove command or a start from a USB stick puts CoreELEC's kernel back.">
+</picture>
 
 My Ugoos AM9 Pro has been running the kernel from this repository since 24 December 2026, installed with the commands below, on the nightly of that day. The picture and restart fixes ran there for longer, in a kernel I built by hand. The Bluetooth part is new.
 
@@ -53,12 +70,22 @@ ssh root@192.168.1.50 reboot
 ./moonfin kernel remove
 ```
 
-Restart the box again. CoreELEC's own kernel and drivers are back.
+```bash
+ssh root@192.168.1.50 reboot
+```
+
+CoreELEC's own kernel and drivers are back.
 
 ## If the box does not start
 
-1. Start the box from a CoreELEC USB stick, as when you installed it.
-2. Sign in with SSH. The internal storage's boot partition is called `CE_FLASH` if you used the script this guide names. Mount it and put CoreELEC's kernel back:
+1. Start the box from a CoreELEC USB stick, as when you [installed it](coreelec-on-the-am9-pro.md#4-start-from-the-stick).
+2. Sign in with SSH:
+
+   ```bash
+   ssh root@192.168.1.50
+   ```
+
+   The internal storage's boot partition is called `CE_FLASH` if you used the script this guide names. Mount it and put CoreELEC's kernel back:
 
    ```bash
    mkdir -p /tmp/flash
@@ -72,16 +99,33 @@ Restart the box again. CoreELEC's own kernel and drivers are back.
    cp /tmp/flash/kernel.stock /tmp/flash/kernel.img && md5sum /tmp/flash/kernel.img | sed 's|/.*|target/KERNEL|' > /tmp/flash/kernel.img.md5 && umount /tmp/flash
    ```
 
-3. Take the stick out and restart.
+3. Take the stick out and restart:
+
+   ```bash
+   reboot
+   ```
 
 If CoreELEC runs from a stick or a card, put that in your computer instead. In its `COREELEC` partition, copy `kernel.stock` over `kernel.img` and delete `kernel.img.md5`.
 
-I haven't had to do this, so go through it slowly and check each step.
+> [!NOTE]
+> I haven't had to do this, so go through it slowly and check each step.
 
 ## What is changed on the box
 
-- `/flash/kernel.img` and its checksum `kernel.img.md5` are replaced. `/flash/kernel.stock` is CoreELEC's own.
-- `/flash/cfgload`, the script that starts the kernel, gets one more line. It makes the box use `kernel.stock` for a single start when you ask for it with `systemctl reboot --reboot-argument=ffv_reboot`. That is a way to compare the two kernels: the next restart takes the new one again.
-- `/storage/moonfin-kernel` has three drivers, the program that starts the Bluetooth chip (`hciattach`), and a copy of every file that was replaced. `/storage/.cache/kernel-overlays/50-moonfin-decoder.conf` tells CoreELEC to use the drivers, and `/storage/.config/system.d/brcmfmac_sdio-firmware-aml.service.d/moonfin.conf` to use the program.
+| Path | What happens to it |
+|---|---|
+| `/flash/kernel.img`, `kernel.img.md5` | Replaced by the kernel with the fixes |
+| `/flash/kernel.stock` | CoreELEC's own kernel, added |
+| `/flash/cfgload` | The script that starts the kernel gets one more line |
+| `/storage/moonfin-kernel` | Three drivers, the program that starts the Bluetooth chip (`hciattach`), and a copy of every file that was replaced |
+| `/storage/.cache/kernel-overlays/50-moonfin-decoder.conf` | Tells CoreELEC to use the drivers |
+| `/storage/.config/system.d/brcmfmac_sdio-firmware-aml.service.d/moonfin.conf` | Tells CoreELEC to use the program |
 
-A CoreELEC update brings its own kernel and so removes this one. Run `./moonfin kernel remove` before you update, to take the old drivers out too.
+The line in `cfgload` makes the box use `kernel.stock` for a single start when you ask for it. That is a way to compare the two kernels, and the next restart takes the new one again:
+
+```bash
+ssh root@192.168.1.50 systemctl reboot --reboot-argument=ffv_reboot
+```
+
+> [!IMPORTANT]
+> A CoreELEC update brings its own kernel and so removes this one. Run `./moonfin kernel remove` before you update, to take the old drivers out too.

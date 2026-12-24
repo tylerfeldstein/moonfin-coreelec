@@ -1,26 +1,54 @@
 # Troubleshooting
 
-Moonfin writes what it does to the box's log. This follows it from your computer, and Ctrl+C stops it:
+[Back to the start](../README.md) · See also: [Settings](settings.md), [Updating](updating.md)
+
+| What you see | Go to |
+|---|---|
+| "cannot reach the box" | [check or install cannot reach the box](#check-or-install-cannot-reach-the-box) |
+| The build ends with an error | [The build stops](#the-build-stops) |
+| No picture at all | [The TV stays black](#the-tv-stays-black) |
+| Moonfin works, films don't | [A film does not start, or has the wrong picture](#a-film-does-not-start-or-has-the-wrong-picture) |
+| A channel freezes or ends | [A live channel stops](#a-live-channel-stops) |
+| Picture without sound | [No sound](#no-sound) |
+| Buttons do nothing | [The remote](#the-remote) |
+
+Moonfin writes what it does to the box's log. This follows it from your computer, and <kbd>Ctrl</kbd>+<kbd>C</kbd> stops it:
 
 ```bash
 ./moonfin log
 ```
 
+To put the last half hour in a file instead:
+
+```bash
+ssh root@192.168.1.50 'journalctl -u moonfin --since "-30 min" --no-pager' > moonfin.log
+```
+
 ## check or install cannot reach the box
 
-`./moonfin check` signs in with a key and never asks for a password. Try `ssh root@` and the box's address. If that asks for a password, the key is not on the box yet (step 1 of the [README](../README.md)). If it finds nothing, the box may have a new address, or it is asleep.
+`./moonfin check` signs in with a key and never asks for a password. See what SSH itself says:
 
-If you installed CoreELEC again, SSH refuses the box because its identity changed. `ssh-keygen -R` followed by the address makes it forget the old one.
+```bash
+ssh root@192.168.1.50 uptime
+```
+
+| Answer | What to do |
+|---|---|
+| It asks for a password | The key is not on the box yet: `ssh-copy-id root@192.168.1.50` |
+| "Connection timed out" or "No route to host" | The box is asleep, or has a new address. Wake it, and look at the address in your router |
+| "Connection refused" | SSH is off. Turn it on in the CoreELEC settings, under Services |
+| "REMOTE HOST IDENTIFICATION HAS CHANGED" | You installed CoreELEC again. Make SSH forget the old one: `ssh-keygen -R 192.168.1.50` |
 
 ## The build stops
 
-**"This Docker runs on x86_64."** The build needs an ARM64 computer. There is no way around it for now.
-
-**"Could not fetch" or "is not the file the recipe names."** A download failed or came damaged. Start the build again; it keeps what it already has.
-
-**"Patch does not apply."** One of the projects this builds on has changed in a way the patches don't expect. That should only happen if you changed `versions.lock`.
-
-**It ran out of memory.** Give Docker 8 GB in its settings if you can.
+| Message | What to do |
+|---|---|
+| "Docker is not running" | Start Docker Desktop, or on Linux `sudo systemctl start docker` |
+| "this Docker runs on x86_64" | The build needs an ARM64 computer. There is no way around it for now |
+| "could not fetch", or "is not the file the recipe names" | A download failed or came damaged. Start the build again; it keeps what it already has |
+| "patch does not apply" | One of the projects this builds on has changed in a way the patches don't expect. That should only happen if you changed `versions.lock` |
+| "Killed", or it ran out of memory | Give Docker 8 GB in its settings if you can |
+| "the container moonfin-build belongs to another folder" | This folder was moved, or you have two copies of it. Remove the container with `docker rm -f moonfin-build` and build again |
 
 To start over completely, remove the container and the folder, and build again:
 
@@ -34,10 +62,19 @@ rm -rf build
 
 ## The TV stays black
 
-1. Look at whether Moonfin runs: `ssh root@192.168.1.50 systemctl status moonfin`.
-2. If it starts again and again, look at the log. A line with "error while loading shared libraries" or "symbol lookup error" means that CoreELEC was updated after the build. Build and install again.
+1. Look at whether Moonfin runs:
+
+   ```bash
+   ssh root@192.168.1.50 systemctl status moonfin
+   ```
+
+2. If it starts again and again, look at the log. A line with "error while loading shared libraries" or "symbol lookup error" means that CoreELEC was updated after the build. [Build and install again](updating.md#nightlies).
 3. If the log says "no 2160p60hz", the TV or receiver does not offer 4K at 60 Hz on that input. Many TVs have a setting for each HDMI input, called something like Enhanced, Deep Colour or UHD Colour, and some receivers have one too. Use a cable that is rated for 18 Gbps.
-4. `./moonfin remove` gets you back to Kodi in the meantime.
+4. This gets you back to Kodi in the meantime:
+
+   ```bash
+   ./moonfin remove
+   ```
 
 ## A film does not start, or has the wrong picture
 
@@ -48,7 +85,16 @@ rm -rf build
 
 ## A live channel stops
 
-Look for lines beginning with `live:` in the log. They show that the server went over to another source for the channel, which the player follows by itself. If the log has "HTTP error" or "Connection timed out" instead, the server stopped sending, and its own log says why.
+Look at the last messages about it on the box:
+
+```bash
+ssh root@192.168.1.50 'journalctl -u moonfin --since "-10 min" --no-pager' | grep -E "live:|HTTP error|timed out"
+```
+
+| In the log | Meaning |
+|---|---|
+| `live:` | The server went over to another source for the channel. The player [follows by itself](picture-and-sound.md#live-tv) |
+| `HTTP error` or `Connection timed out` | The server stopped sending, and its own log says why |
 
 ## No sound
 
@@ -58,10 +104,29 @@ If you have sound with some films but not with others right after you changed a 
 
 ## The remote
 
-- **Nothing happens over Bluetooth:** pair the remote in Kodi. `./moonfin remove` brings Kodi back, and `./moonfin install` returns to Moonfin.
+- **Nothing happens over Bluetooth:** pair the remote in Kodi. This brings Kodi back:
+
+  ```bash
+  ./moonfin remove
+  ```
+
+  And this returns to Moonfin when the remote works there:
+
+  ```bash
+  ./moonfin install
+  ```
+
 - **It works, but stops after the box slept for hours:** see [the kernel fixes](kernel.md). Until then, unplugging the box brings it back.
 - **The volume or power button does nothing on the TV:** HDMI-CEC is off in the TV or receiver, or the box has a wrong address. See [Remote, TV and receiver](remote-and-tv.md).
 
 ## Reporting a problem
 
-Open an issue here, and not with Moonfin or CoreELEC. Useful things to add are the output of `./moonfin check`, the version from the last line of `./moonfin install`, and the part of the log where it went wrong. Read the log before you post it: it can contain titles from your library and the address of your server.
+Open [an issue here](https://github.com/tylerfeldstein/moonfin-coreelec/issues), and not with Moonfin or CoreELEC. These help:
+
+- [ ] What `./moonfin check` prints
+- [ ] The version, from the last line of `./moonfin install`
+- [ ] The part of the log where it went wrong
+- [ ] Your TV and receiver, and how the box is connected
+
+> [!WARNING]
+> Read the log before you post it. It can contain titles from your library and the address of your server.

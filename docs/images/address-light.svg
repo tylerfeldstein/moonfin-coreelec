@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 300" width="1160" height="300" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" role="img" aria-label="A box in input 1 of a receiver that is in input 2 of the TV has the HDMI address 2.1.0.0">
+<title>A box in input 1 of a receiver that is in input 2 of the TV has the HDMI address 2.1.0.0</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6e7781"/></marker><marker id="blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0969da"/></marker><marker id="purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8250df"/></marker><marker id="green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1a7f37"/></marker><marker id="amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9a6700"/></marker><marker id="red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#cf222e"/></marker></defs>
+<rect width="1160" height="300" rx="14" fill="#ffffff"/>
+<rect x="30" y="60" width="280" height="150" rx="12" fill="#f6f8fa" stroke="#1a7f37" stroke-width="1.5"/>
+<text x="170.0" y="96" font-size="18" fill="#1f2328" font-weight="650" text-anchor="middle">TV</text>
+<text x="170.0" y="119" font-size="13.5" fill="#59636e" font-weight="400" text-anchor="middle">0.0.0.0</text>
+<rect x="66.0" y="146" width="46" height="40" rx="7" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="89.0" y="172" font-size="16" fill="#59636e" font-weight="400" text-anchor="middle">1</text>
+<rect x="120.0" y="146" width="46" height="40" rx="7" fill="#dafbe1" stroke="#1a7f37" stroke-width="1.5"/>
+<text x="143.0" y="172" font-size="16" fill="#1f2328" font-weight="700" text-anchor="middle">2</text>
+<rect x="174.0" y="146" width="46" height="40" rx="7" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="197.0" y="172" font-size="16" fill="#59636e" font-weight="400" text-anchor="middle">3</text>
+<rect x="228.0" y="146" width="46" height="40" rx="7" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="251.0" y="172" font-size="16" fill="#59636e" font-weight="400" text-anchor="middle">4</text>
+<rect x="440" y="60" width="280" height="150" rx="12" fill="#f6f8fa" stroke="#0969da" stroke-width="1.5"/>
+<text x="580.0" y="96" font-size="18" fill="#1f2328" font-weight="650" text-anchor="middle">Receiver</text>
+<text x="580.0" y="119" font-size="13.5" fill="#59636e" font-weight="400" text-anchor="middle">2.0.0.0</text>
+<rect x="476.0" y="146" width="46" height="40" rx="7" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+<text x="499.0" y="172" font-size="16" fill="#1f2328" font-weight="700" text-anchor="middle">1</text>
+<rect x="530.0" y="146" width="46" height="40" rx="7" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="553.0" y="172" font-size="16" fill="#59636e" font-weight="400" text-anchor="middle">2</text>
+<rect x="584.0" y="146" width="46" height="40" rx="7" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="607.0" y="172" font-size="16" fill="#59636e" font-weight="400" text-anchor="middle">3</text>
+<rect x="638.0" y="146" width="46" height="40" rx="7" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="661.0" y="172" font-size="16" fill="#59636e" font-weight="400" text-anchor="middle">4</text>
+<rect x="850" y="60" width="280" height="150" rx="12" fill="#fbefff" stroke="#8250df" stroke-width="1.5"/>
+<text x="990.0" y="131.0" font-size="18" fill="#1f2328" font-weight="600" text-anchor="middle">TV box</text>
+<text x="990.0" y="155.0" font-size="13.5" fill="#1f2328" font-weight="400" text-anchor="middle">2.1.0.0</text>
+<path d="M440 235 L147 235 L147 192" fill="none" stroke="#1a7f37" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#green)"/>
+<path d="M850 235 L503 235 L503 192" fill="none" stroke="#0969da" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#blue)"/>
+<path d="M440 210V235M850 210V235" stroke="#6e7781" stroke-width="0"/>
+<text x="295" y="262" font-size="14" fill="#59636e" font-weight="400" text-anchor="middle">in input 2 of the TV</text>
+<text x="680" y="262" font-size="14" fill="#59636e" font-weight="400" text-anchor="middle">in input 1 of the receiver</text>
+<text x="990" y="262" font-size="14" fill="#1f2328" font-weight="600" text-anchor="middle">so its address is 2.1.0.0</text>
+<text x="580" y="34" font-size="15" fill="#59636e" font-weight="400" text-anchor="middle">Every number says which input to follow, starting at the TV</text>
+</svg>
