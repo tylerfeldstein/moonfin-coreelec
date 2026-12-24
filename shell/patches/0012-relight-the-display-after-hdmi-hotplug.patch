@@ -1,0 +1,262 @@
+Moonfin shell patch 0012: bring the display back after the HDMI sink goes away and returns (TV off and on).
+The meson HDMI driver turns the CRTC off itself when the sink goes away and leaves it off when the sink comes back;
+Kodi sets the mode again, flutter-pi did not: it kept its cached mode and committed planes only, and the kernel
+refused every frame with EINVAL (a blue "no signal" screen until Moonfin was restarted).
+- modesetting.c: a commit refused while the kernel has the CRTC off marks the cached mode lost; the next commit sets
+  the mode again once the driver reports a sink on the connector again (asked, not cached), with the driver's own mode entry for that size and rate (the meson driver matches modes by name), and leaves it alone if another part of the
+  process (the video player, which sets the mode for a film) has turned it back on. Never while the sink is gone:
+  lighting the output then brought the TV and receiver straight back on after a standby from the remote.
+  One log line per outage instead of one per frame.
+- flutter-pi.c: a udev monitor for DRM hotplug events asks the engine for frames now and 1, 3 and 6 s later, so a
+  still screen is drawn (and the mode set) without waiting for a key press.
+
+--- a/src/modesetting.h
++++ b/src/modesetting.h
+@@ -397,6 +397,11 @@
+         bool has_mode;
+         drmModeModeInfo mode;
+         struct drm_mode_blob *mode_blob;
++
++        /// Moonfin: a commit was refused while the kernel had this CRTC off (the meson HDMI driver turns it off
++        /// itself when the sink goes away, and leaves it off when the sink comes back). The next commit sets the
++        /// mode again if the CRTC is still off then.
++        bool lost;
+     } committed_state;
+ };
+ 
+--- a/src/modesetting.c
++++ b/src/modesetting.c
+@@ -121,6 +121,9 @@
+         struct kms_req *last_flipped;
+         bool flip_pending;
+         struct kms_req *queued;
++
++        /// Moonfin: the CRTC-off message was logged for the current outage.
++        bool off_logged;
+     } per_crtc_state[32];
+ 
+     int master_fd;
+@@ -2802,6 +2805,51 @@
+     return plane->committed_state.fb_id != 0 && plane->committed_state.crtc_id != 0;
+ }
+ 
++/// Moonfin: whether the kernel has the CRTC on (its ACTIVE property). -1 when it cannot be read.
++static int drm_crtc_read_active(int fd, struct drm_crtc *crtc) {
++    drmModeObjectProperties *props;
++    int active = -1;
++
++    props = drmModeObjectGetProperties(fd, crtc->id, DRM_MODE_OBJECT_CRTC);
++    if (props == NULL) {
++        return -1;
++    }
++    for (uint32_t i = 0; i < props->count_props; i++) {
++        if (props->props[i] == crtc->ids.active) {
++            active = props->prop_values[i] != 0;
++        }
++    }
++    drmModeFreeObjectProperties(props);
++    return active;
++}
++
++/// Moonfin: whether a sink is on the connector now. This asks the driver (drmModeGetConnector): the cached state
++/// (drmModeGetConnectorCurrent) still said connected a second after the meson driver had seen the sink go.
++/// When it is, *mode becomes the driver's own entry for the same size and refresh rate: the meson driver finds its
++/// output mode by the mode's name, and a mode taken while no sink was there (its placeholder "dummy_l", or a timing
++/// made up for 3840x2160@60) has no match ("no matched vout mode", a blue screen).
++static bool drm_connector_read_connected(int fd, uint32_t connector_id, drmModeModeInfo *mode) {
++    drmModeConnector *conn;
++    bool connected;
++
++    conn = drmModeGetConnector(fd, connector_id);
++    if (conn == NULL) {
++        return false;
++    }
++    connected = conn->connection == DRM_MODE_CONNECTED;
++    if (connected) {
++        for (int i = 0; i < conn->count_modes; i++) {
++            if (conn->modes[i].hdisplay == mode->hdisplay && conn->modes[i].vdisplay == mode->vdisplay &&
++                conn->modes[i].vrefresh == mode->vrefresh && !(conn->modes[i].flags & DRM_MODE_FLAG_INTERLACE)) {
++                *mode = conn->modes[i];
++                break;
++            }
++        }
++    }
++    drmModeFreeConnector(conn);
++    return connected;
++}
++
+ static int
+ kms_req_commit_locked(struct kms_req *req, bool blocking, kms_scanout_cb_t scanout_cb, void *userdata, void_callback_t destroy_cb) {
+     struct kms_req_builder *builder;
+@@ -2845,8 +2893,23 @@
+     //  - and: we don't have an old mode
+     //  - or: the old mode differs from the new mode
+     bool upload_mode = false;
++
++    // Moonfin: after a refused commit with the CRTC off, set the mode again once a sink is connected, unless
++    // someone else in the process (the video player sets the mode for a film) has turned the CRTC back on meanwhile.
++    // Never while the sink is gone: the driver turned the output off on purpose, and an output lit again at that
++    // moment brought the TV and the receiver straight back on after a standby from the remote.
++    bool relight = false;
++    if (builder->crtc->committed_state.lost && builder->has_mode && builder->connector != NULL) {
++        if (drm_crtc_read_active(builder->drmdev->fd, builder->crtc) != 0) {
++            builder->crtc->committed_state.lost = false;
++        } else if (drm_connector_read_connected(builder->drmdev->fd, builder->connector->id, &builder->mode)) {
++            builder->crtc->committed_state.lost = false;
++            relight = true;
++        }
++    }
++
+     if (builder->has_mode) {
+-        if (!builder->crtc->committed_state.has_mode) {
++        if (relight || !builder->crtc->committed_state.has_mode) {
+             upload_mode = true;
+         } else if (memcmp(&builder->crtc->committed_state.mode, &builder->mode, sizeof(drmModeModeInfo)) != 0) {
+             upload_mode = true;
+@@ -2988,7 +3051,7 @@
+         // meson HDMI driver then re-runs its connector check per frame and logs meson_encoder_vrr_change and four
+         // meson_hdmitx_decide_color_attr lines each time (about 300 lines per second at 60 Hz).
+         if (builder->connector != NULL &&
+-            (update_mode || builder->connector->committed_state.crtc_id != builder->crtc->id)) {
++            (update_mode || relight || builder->connector->committed_state.crtc_id != builder->crtc->id)) {
+             drmModeAtomicAddProperty(builder->req, builder->connector->id, builder->connector->ids.crtc_id, builder->crtc->id);
+         }
+ 
+@@ -3006,9 +3069,23 @@
+         ok = drmModeAtomicCommit(builder->drmdev->master_fd, builder->req, flags, kms_req_builder_ref(builder));
+         if (ok != 0) {
+             ok = errno;
+-            LOG_ERROR("Could not commit display update. drmModeAtomicCommit: %s\n", strerror(ok));
++            // Moonfin: a CRTC the kernel turned off refuses every commit without the mode (EINVAL). Say so once
++            // per outage, not once per frame, and set the mode again with the next frame.
++            if (ok == EINVAL && drm_crtc_read_active(builder->drmdev->fd, builder->crtc) == 0) {
++                if (!builder->drmdev->per_crtc_state[builder->crtc->index].off_logged) {
++                    builder->drmdev->per_crtc_state[builder->crtc->index].off_logged = true;
++                    LOG_ERROR("The display is off in the kernel (HDMI sink gone?): the next frame sets the mode again.\n");
++                }
++                builder->crtc->committed_state.lost = true;
++            } else {
++                LOG_ERROR("Could not commit display update. drmModeAtomicCommit: %s\n", strerror(ok));
++            }
+             goto fail_unref_builder;
+         }
++        if (relight) {
++            fprintf(stderr, "modesetting.c: the display is on again: mode set again\n");
++        }
++        builder->drmdev->per_crtc_state[builder->crtc->index].off_logged = false;
+     }
+ 
+     // update struct drm_plane.committed_state for all planes
+--- a/src/flutter-pi.c
++++ b/src/flutter-pi.c
+@@ -240,6 +240,10 @@
+         bool next_frame_request_is_secondary;
+     } flutter;
+ 
++    /// Moonfin: kernel DRM hotplug events (the HDMI sink coming and going).
++    struct udev *drm_udev;
++    struct udev_monitor *drm_monitor;
++
+     /// main event loop
+     pthread_t event_loop_thread;
+     pthread_mutex_t event_loop_mutex;
+@@ -1092,6 +1096,76 @@
+ /**************************
+  * DISPLAY INITIALIZATION *
+  **************************/
++// Moonfin: when the HDMI sink goes away, the meson driver turns the display off, and it leaves it off when the sink
++// comes back. Flutter draws again only when something changes, so a still screen would stay dark. A hotplug event
++// asks for frames now and a little later (the sink reads its EDID first), and the first of them that the kernel
++// refuses makes modesetting.c set the mode again.
++static int on_redraw_after_hotplug(void *userdata) {
++    struct flutterpi *fpi = userdata;
++
++    if (fpi->flutter.engine != NULL && fpi->flutter.procs.ScheduleFrame != NULL) {
++        fpi->flutter.procs.ScheduleFrame(fpi->flutter.engine);
++    }
++    return 0;
++}
++
++static int on_drm_uevent(sd_event_source *s, int fd, uint32_t revents, void *userdata) {
++    struct flutterpi *fpi = userdata;
++    struct udev_device *dev;
++    const char *hotplug;
++
++    (void) s;
++    (void) fd;
++    (void) revents;
++
++    dev = udev_monitor_receive_device(fpi->drm_monitor);
++    if (dev == NULL) {
++        return 0;
++    }
++    hotplug = udev_device_get_property_value(dev, "HOTPLUG");
++    if (hotplug != NULL && strcmp(hotplug, "1") == 0) {
++        uint64_t now_us = get_monotonic_time() / 1000;
++        static const uint64_t delays_us[] = { 0, 1000000, 3000000, 6000000 };
++
++        fprintf(stderr, "flutter-pi.c: display hotplug: redrawing\n");
++        for (size_t i = 0; i < sizeof delays_us / sizeof delays_us[0]; i++) {
++            flutterpi_post_platform_task_with_time(on_redraw_after_hotplug, fpi, now_us + delays_us[i]);
++        }
++    }
++    udev_device_unref(dev);
++    return 0;
++}
++
++static void watch_drm_hotplug(struct flutterpi *fpi) {
++    int ok;
++
++    fpi->drm_udev = udev_new();
++    if (fpi->drm_udev == NULL) {
++        LOG_ERROR("Could not create udev context; the display will not be redrawn after a hotplug.\n");
++        return;
++    }
++    fpi->drm_monitor = udev_monitor_new_from_netlink(fpi->drm_udev, "kernel");
++    if (fpi->drm_monitor == NULL || udev_monitor_filter_add_match_subsystem_devtype(fpi->drm_monitor, "drm", NULL) < 0 ||
++        udev_monitor_enable_receiving(fpi->drm_monitor) < 0) {
++        LOG_ERROR("Could not watch DRM hotplug events; the display will not be redrawn after a hotplug.\n");
++        goto fail;
++    }
++    ok = sd_event_add_io(fpi->event_loop, NULL, udev_monitor_get_fd(fpi->drm_monitor), EPOLLIN, on_drm_uevent, fpi);
++    if (ok < 0) {
++        LOG_ERROR("Could not add the DRM hotplug listener. sd_event_add_io: %s\n", strerror(-ok));
++        goto fail;
++    }
++    return;
++
++fail:
++    if (fpi->drm_monitor != NULL) {
++        udev_monitor_unref(fpi->drm_monitor);
++        fpi->drm_monitor = NULL;
++    }
++    udev_unref(fpi->drm_udev);
++    fpi->drm_udev = NULL;
++}
++
+ static int on_drmdev_ready(sd_event_source *s, int fd, uint32_t revents, void *userdata) {
+     struct drmdev *drmdev;
+ 
+@@ -2796,6 +2870,9 @@
+     fpi->plugin_registry = plugin_registry;
+     fpi->texture_registry = texture_registry;
+     fpi->libseat = libseat;
++    if (drmdev != NULL) {
++        watch_drm_hotplug(fpi);
++    }
+     return fpi;
+ 
+ fail_destroy_texture_registry:
+@@ -2896,6 +2973,12 @@
+ #endif
+     }
+     tracer_unref(flutterpi->tracer);
++    if (flutterpi->drm_monitor != NULL) {
++        udev_monitor_unref(flutterpi->drm_monitor);
++    }
++    if (flutterpi->drm_udev != NULL) {
++        udev_unref(flutterpi->drm_udev);
++    }
+     drmdev_unref(flutterpi->drmdev);
+     locales_destroy(flutterpi->locales);
+     if (flutterpi->libseat != NULL) {

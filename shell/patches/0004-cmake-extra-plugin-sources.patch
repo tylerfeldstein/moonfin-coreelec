@@ -1,0 +1,18 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 734aba5..df8727e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -293,6 +293,13 @@ endif()
+ 
+ message(STATUS "Session switching ...... ${HAVE_LIBSEAT}")
+ 
++# Extra plugin sources compiled into the binary (the plugins in shell/plugin), given at configure time.
++set(FLUTTERPI_EXTRA_PLUGIN_SOURCES "" CACHE STRING "Extra plugin source files to compile into flutter-pi")
++if (FLUTTERPI_EXTRA_PLUGIN_SOURCES)
++  target_sources(flutterpi_module PRIVATE ${FLUTTERPI_EXTRA_PLUGIN_SOURCES})
++  message(STATUS "Extra plugins ........... ${FLUTTERPI_EXTRA_PLUGIN_SOURCES}")
++endif()
++
+ # TODO: We actually don't need the compile definitions anymore, except for
+ # text input and raw keyboard plugin (because those have special treatment
+ # in flutter-pi.c)

@@ -1,0 +1,71 @@
+From 206c17bae968d03e5f4ce83dff856aa4ce379dee Mon Sep 17 00:00:00 2001
+From: Tyler Feldstein <62386566+tylerfeldstein@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:50:48 -0500
+Subject: [PATCH] vdec: write the refreshed write pointer to the hardware for a
+ slave
+
+In dual layer both decoders read one stream buffer. The slave resumes from
+the context its master saved, so its hardware write pointer is as old as
+that save. Without a hardware parser vdec_sync_input_write() should refresh
+it, but for a slave it only updated the software copy.
+
+If the saved data ended inside an enhancement picture, the slave stopped
+at the old end, asked for more data and was sent back to the same old end.
+After dirty_again_threshold tries the picture was marked bad and the next
+one ended the same way, so neither layer went on until the next seek.
+---
+ drivers/frame_provider/decoder/utils/vdec.c | 28 +++++++++++++--------
+ 1 file changed, 18 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/frame_provider/decoder/utils/vdec.c b/drivers/frame_provider/decoder/utils/vdec.c
+index e3e37b5..f755e2c 100644
+--- a/drivers/frame_provider/decoder/utils/vdec.c
++++ b/drivers/frame_provider/decoder/utils/vdec.c
+@@ -2069,26 +2069,34 @@ static void vdec_sync_input_write(struct vdec_s *vdec)
+ 
+ 	if (vdec->input.target == VDEC_INPUT_TARGET_VLD) {
+ 		if (is_support_no_parser()) {
+-			if (!vdec->master) {
+-				WRITE_VREG(VLD_MEM_VIFIFO_WP,
+-					STBUF_READ(&vdec->vbuf, get_wp));
+-			} else {
++			/*
++			 * A slave reads its master's buffer, from a context the
++			 * master saved. The write pointer in it is as old as the
++			 * save: without this the slave stops there for good,
++			 * however much has been written since.
++			 */
++			if (vdec->master)
+ 				STBUF_WRITE(&vdec->vbuf, set_wp,
+ 					STBUF_READ(&vdec->master->vbuf, get_wp));
+-			}
++			WRITE_VREG(VLD_MEM_VIFIFO_WP,
++				STBUF_READ(&vdec->vbuf, get_wp));
+ 		} else {
+ 			WRITE_VREG(VLD_MEM_VIFIFO_WP,
+ 				STBUF_READ(&vdec->vbuf, get_wp));
+ 		}
+ 	} else if (vdec->input.target == VDEC_INPUT_TARGET_HEVC) {
+ 		if (is_support_no_parser()) {
+-			if (!vdec->master) {
+-				WRITE_VREG(HEVC_STREAM_WR_PTR,
+-					STBUF_READ(&vdec->vbuf, get_wp));
+-			} else {
++			/*
++			 * A slave reads its master's buffer, from a context the
++			 * master saved. The write pointer in it is as old as the
++			 * save: without this the slave stops there for good,
++			 * however much has been written since.
++			 */
++			if (vdec->master)
+ 				STBUF_WRITE(&vdec->vbuf, set_wp,
+ 					STBUF_READ(&vdec->master->vbuf, get_wp));
+-			}
++			WRITE_VREG(HEVC_STREAM_WR_PTR,
++				STBUF_READ(&vdec->vbuf, get_wp));
+ 		} else {
+ 			WRITE_VREG(HEVC_STREAM_WR_PTR,
+ 				STBUF_READ(&vdec->vbuf, get_wp));
+-- 
+2.54.0 (Apple Git-157)
+

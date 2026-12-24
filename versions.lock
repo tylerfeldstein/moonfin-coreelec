@@ -1,0 +1,9 @@
+# What this repository builds on, pinned. The sources come from these projects when you build; none is copied here.
+#
+# CoreELEC and its libraries are not in this list: the build takes the versions your own box runs.
+moonfin-core            https://github.com/Moonfin-Client/Moonfin-Core.git  tag 3.2.0  d0eb05edd1cef0602fbb4483dc924f878547f00c
+flutter-pi              https://github.com/ardera/flutter-pi.git  edda7f9a216a2fd60586ef350aac84ebaa847bb0
+flutter                 https://github.com/flutter/flutter.git  tag 3.47.2  d3b14c876900e553bc736ca19295fc09e3853e8e
+flutter-engine          https://github.com/ardera/flutter-ci/releases  engine/a804b261645ef8c13eb3d5c44a5c2fb0340c5539  (archives checked in toolchain/flutter/fetch.sh)
+flutter-engine-runtime  libflutter_engine.so.release f726fbcf7c84cfd2397ea9c12e771a84037a6d50048ef01f3b9e559ffd52432a  icudtl.dat 9f48c7f9c7c94d516a14870707e910ab94d75ae640ff6842c4af53276cd26ebe
+flutterpi_tool          pub.dev 0.13.0  e4a2ad3a55400e4abc749859fb199318559a94910a320c3171223d58d1dcbf10

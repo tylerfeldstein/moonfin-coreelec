@@ -1,0 +1,96 @@
+Take the display locks before the reset when HDMI comes back
+
+By scm2ejm: https://github.com/CoreELEC/common_drivers/pull/72
+
+When the TV or receiver comes back, meson_hdmitx_hpd_cb() resets the display state before it takes any lock. If the
+player is changing the mode at that moment, its state is freed under it and the kernel stops.
+
+diff --git a/drivers/drm/meson_drv.c b/drivers/drm/meson_drv.c
+index 880d016a42..35283afa65 100644
+--- a/drivers/drm/meson_drv.c
++++ b/drivers/drm/meson_drv.c
+@@ -655,6 +655,27 @@ static const struct of_device_id am_meson_drm_dt_match[] = {
+ };
+ MODULE_DEVICE_TABLE(of, am_meson_drm_dt_match);
+ 
++void am_meson_drm_resume_locked(struct drm_device *drm,
++				struct drm_atomic_state *state)
++{
++	struct meson_drm *priv = drm->dev_private;
++	struct drm_modeset_acquire_ctx ctx;
++	struct drm_crtc *crtc;
++	int err;
++
++	DRM_MODESET_LOCK_ALL_BEGIN(drm, ctx, 0, err);
++	/* nonblocking commits run without the locks and still use the states */
++	drm_for_each_crtc(crtc, drm)
++		kthread_flush_worker(&priv->commit_thread[crtc->index].worker);
++	drm_mode_config_reset(drm);
++	err = drm_atomic_helper_commit_duplicated_state(state, &ctx);
++	DRM_MODESET_LOCK_ALL_END(drm, ctx, err);
++	drm_atomic_state_put(state);
++
++	if (err)
++		DRM_ERROR("%s: resume commit failed: %d\n", __func__, err);
++}
++
+ #ifdef CONFIG_PM_SLEEP
+ static void am_meson_drm_fb_suspend(struct drm_device *drm)
+ {
+@@ -719,22 +740,6 @@ static int am_meson_drm_pm_suspend(struct device *dev)
+ 	return 0;
+ }
+ 
+-static void am_meson_drm_resume_locked(struct drm_device *drm,
+-				       struct drm_atomic_state *state)
+-{
+-	struct drm_modeset_acquire_ctx ctx;
+-	int err;
+-
+-	DRM_MODESET_LOCK_ALL_BEGIN(drm, ctx, 0, err);
+-	drm_mode_config_reset(drm);
+-	err = drm_atomic_helper_commit_duplicated_state(state, &ctx);
+-	DRM_MODESET_LOCK_ALL_END(drm, ctx, err);
+-	drm_atomic_state_put(state);
+-
+-	if (err)
+-		DRM_ERROR("%s: resume commit failed: %d\n", __func__, err);
+-}
+-
+ static int am_meson_drm_pm_resume(struct device *dev)
+ {
+ 	struct drm_device *drm;
+diff --git a/drivers/drm/meson_drv.h b/drivers/drm/meson_drv.h
+index cecdc0e309..d0fa9bc188 100644
+--- a/drivers/drm/meson_drv.h
++++ b/drivers/drm/meson_drv.h
+@@ -148,6 +148,8 @@ int meson_connector_dev_unbind(struct drm_device *drm,
+ 	int type, int connector_id);
+ 
+ /*meson mode config atomic func*/
++void am_meson_drm_resume_locked(struct drm_device *drm,
++				struct drm_atomic_state *state);
+ int meson_atomic_commit(struct drm_device *dev,
+ 			     struct drm_atomic_state *state,
+ 			     bool nonblock);
+diff --git a/drivers/drm/meson_hdmi.c b/drivers/drm/meson_hdmi.c
+index 61fc8dca4a..18d927314e 100644
+--- a/drivers/drm/meson_hdmi.c
++++ b/drivers/drm/meson_hdmi.c
+@@ -2596,8 +2596,14 @@ static void meson_hdmitx_hpd_cb(void *data)
+ 						     pedid);
+ 		mutex_lock(&priv->hpd_pm_lock);
+ 		priv->hpd_connected = true;
+-		if (!priv->pm_suspended && drm->mode_config.suspend_state)
+-			drm_mode_config_helper_resume(drm);
++		if (!priv->pm_suspended && drm->mode_config.suspend_state) {
++			/* drm_mode_config_helper_resume() resets the states unlocked */
++			am_meson_drm_resume_locked(drm, drm->mode_config.suspend_state);
++			drm->mode_config.suspend_state = NULL;
++			drm_fb_helper_set_suspend_unlocked(drm->fb_helper, 0);
++			if (drm->mode_config.poll_enabled)
++				drm_kms_helper_poll_enable(drm);
++		}
+ 		mutex_unlock(&priv->hpd_pm_lock);
+ 	} else {
+ 		DRM_DEBUG("%s[%d]\n", __func__, __LINE__);

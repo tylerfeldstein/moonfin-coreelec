@@ -1,0 +1,763 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Moonfin for CoreELEC <moonfin-coreelec@localhost>
+Date: Wed, 9 Dec 2026 18:50:03 -0500
+Subject: [PATCH 07/13] coreelec: AmlVideoSurface and the player screens
+
+AmlVideoSurface (lib/ui/widgets/aml_video_surface.dart) is the video hole
+of the shell: it paints alpha 0 with BlendMode.src, and after every
+frame in which it moved or resized it sends its global rectangle in output
+pixels (x devicePixelRatio x MOONFIN_OUTPUT_SIZE / render size, through
+moonfin_shell's ShellOutput) to AmlogicPlayerBackend.setVideoRect. When
+several are mounted (the player and the mini player during a route
+change) the newest places the video and the one before takes over when it
+goes.
+
+Every place that picks a video view by backend now has a CoreELEC branch:
+the video player screen (full screen and the hinge inset), the live TV
+player (it follows the guide resize animation), the live TV mini player
+and the video mini player thumbnail. The zoom button is hidden there, as
+the player always fits the aspect. delayLimitsFor and playerEngineName
+handle the new backend; the info panel shows the Dolby Vision profile and
+layer, display mode and audio format the player reports.
+
+Track pickers, chapters, trickplay and the OSD work from the server's
+stream list and the PlayerBackend interface, so they need no branch.
+Home previews, media bar trailers and the trailer screen stay off on
+CoreELEC (patch 0002): the box has one hardware decoder path.
+---
+ lib/playback/amlogic_player_backend.dart      |  36 +++
+ lib/playback/delay_limits.dart                |   6 +
+ lib/playback/playback_info_sections.dart      |   2 +
+ .../screens/livetv/live_tv_player_screen.dart |   6 +
+ .../screens/playback/video_player_screen.dart |  15 +-
+ lib/ui/widgets/aml_video_surface.dart         | 248 ++++++++++++++++++
+ .../widgets/live_tv/live_tv_mini_player.dart  |   7 +
+ lib/ui/widgets/video_mini_player.dart         |   7 +-
+ test/coreelec/aml_video_surface_test.dart     | 201 ++++++++++++++
+ .../player_screen_integration_test.dart       |  49 ++++
+ 10 files changed, 575 insertions(+), 2 deletions(-)
+ create mode 100644 lib/ui/widgets/aml_video_surface.dart
+ create mode 100644 test/coreelec/aml_video_surface_test.dart
+ create mode 100644 test/coreelec/player_screen_integration_test.dart
+
+diff --git a/lib/playback/amlogic_player_backend.dart b/lib/playback/amlogic_player_backend.dart
+index 5fb46eadc..163ddd8aa 100644
+--- a/lib/playback/amlogic_player_backend.dart
++++ b/lib/playback/amlogic_player_backend.dart
+@@ -198,6 +198,42 @@ class AmlogicPlayerBackend extends PlayerBackend with SubtitleDelayState {
+   /// audio format, frame counters), or null.
+   final ValueNotifier<Map<String, Object?>?> outputInfo = ValueNotifier(null);
+ 
++  /// The player row of the playback info panel: the engine, then what the
++  /// player says it sends (Dolby Vision profile and layer, HDR type, display
++  /// mode, audio format), so FEL vs MEL and passthrough can be read on the TV.
++  String get engineSummary {
++    final v = videoInfo.value;
++    final o = outputInfo.value;
++    final parts = <String>[];
++    if (v != null) {
++      final dv = _int(v['dv_profile']) ?? 0;
++      if (dv > 0) {
++        final layer = v['fel'] == true
++            ? ' FEL'
++            : v['el_present'] == true
++            ? ' MEL'
++            : '';
++        parts.add('Dolby Vision P$dv$layer');
++      } else {
++        final hdr = switch (v['hdr_type']) {
++          'hdr10' => 'HDR10',
++          'hdr10plus' => 'HDR10+',
++          'hlg' => 'HLG',
++          'sdr' => 'SDR',
++          _ => null,
++        };
++        if (hdr != null) parts.add(hdr);
++      }
++    }
++    if (o != null) {
++      for (final key in const ['display_mode', 'audio_format']) {
++        final value = o[key];
++        if (value is String && value.isNotEmpty) parts.add(value);
++      }
++    }
++    return parts.isEmpty ? 'libmoonfin_aml' : 'libmoonfin_aml (${parts.join(', ')})';
++  }
++
+   /// The current track list, or null before the first `tracks` event.
+   AmlTracks? get tracks => _tracks;
+ 
+diff --git a/lib/playback/delay_limits.dart b/lib/playback/delay_limits.dart
+index ef100a3f2..95c08b246 100644
+--- a/lib/playback/delay_limits.dart
++++ b/lib/playback/delay_limits.dart
+@@ -1,6 +1,7 @@
+ import 'package:playback_core/playback_core.dart';
+ 
+ import 'aether_backend.dart';
++import 'amlogic_player_backend.dart';
+ import 'html_video_backend.dart';
+ import 'media3_player_backend.dart';
+ import 'media_kit_player_backend.dart';
+@@ -16,6 +17,11 @@ import 'native_apple_player_backend.dart';
+   if (backend is AetherBackend || backend is NativeApplePlayerBackend) {
+     return audio ? (-2.0, 2.0) : (null, null);
+   }
++  // libmoonfin_aml takes -10 to 10 s of audio delay; subtitles are timed in
++  // Dart, so any delay works.
++  if (backend is AmlogicPlayerBackend) {
++    return audio ? (-10.0, 10.0) : (null, null);
++  }
+   if (backend is HtmlVideoBackend) return audio ? null : (-5.0, 5.0);
+   return null;
+ }
+diff --git a/lib/playback/playback_info_sections.dart b/lib/playback/playback_info_sections.dart
+index da5912587..f4dcc6a57 100644
+--- a/lib/playback/playback_info_sections.dart
++++ b/lib/playback/playback_info_sections.dart
+@@ -14,6 +14,7 @@ import '../util/language_matching.dart';
+ import '../util/platform_detection.dart';
+ import '../util/remote_subtitle_labels.dart' show frameRateLabel;
+ import 'aether_backend.dart';
++import 'amlogic_player_backend.dart';
+ import 'html_video_backend.dart';
+ import 'media3_playback_status.dart';
+ import 'media3_player_backend.dart';
+@@ -877,6 +878,7 @@ String? playerEngineName(PlayerBackend? backend) => switch (backend) {
+   HtmlVideoBackend _ => 'HTML5 (browser)',
+   AetherBackend _ || NativeApplePlayerBackend _ => 'AetherEngine',
+   MediaKitPlayerBackend _ => 'media_kit (libmpv)',
++  final AmlogicPlayerBackend aml => aml.engineSummary,
+   _ => null,
+ };
+ 
+diff --git a/lib/ui/screens/livetv/live_tv_player_screen.dart b/lib/ui/screens/livetv/live_tv_player_screen.dart
+index b1d8fce34..00b3f2d88 100644
+--- a/lib/ui/screens/livetv/live_tv_player_screen.dart
++++ b/lib/ui/screens/livetv/live_tv_player_screen.dart
+@@ -44,6 +44,7 @@ import '../../../util/system_ui.dart';
+ import '../../navigation/destinations.dart';
+ import '../../widgets/adaptive/sf_symbol.dart';
+ import '../../widgets/aether_video_view.dart';
++import '../../widgets/aml_video_surface.dart';
+ import '../../widgets/playback/stream_info_dialog.dart';
+ import '../../widgets/player_volume_control.dart';
+ import '../../widgets/track_selector_dialog.dart';
+@@ -2258,6 +2259,11 @@ class _LiveTvPlayerScreenState extends State<LiveTvPlayerScreen>
+   }
+ 
+   Widget _buildVideoChild() {
++    // CoreELEC: the hole libmoonfin_aml's video plane shows through; it
++    // follows the guide's resize animation frame by frame.
++    if (PlatformDetection.isCoreElec) {
++      return const AmlVideoSurface();
++    }
+     if (PlatformDetection.isApple || PlatformDetection.isAppleTV) {
+       return const AetherVideoView();
+     }
+diff --git a/lib/ui/screens/playback/video_player_screen.dart b/lib/ui/screens/playback/video_player_screen.dart
+index 782953e25..fa4e20c5b 100644
+--- a/lib/ui/screens/playback/video_player_screen.dart
++++ b/lib/ui/screens/playback/video_player_screen.dart
+@@ -44,6 +44,7 @@ import '../../../playback/aether_backend.dart';
+ import '../../../playback/media_kit_player_backend.dart';
+ import '../../../playback/mpv_letterbox_crop.dart';
+ import '../../widgets/aether_video_view.dart';
++import '../../widgets/aml_video_surface.dart';
+ import '../../../playback/playback_lifecycle_handler.dart';
+ import '../../../playback/playback_info_sections.dart';
+ import '../../../playback/playback_network_stats.dart';
+@@ -4730,6 +4731,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
+   }
+ 
+   Widget _buildVideoSurface() {
++    // CoreELEC: libmoonfin_aml shows the picture on the video plane under
++    // the UI; this leaves the hole it shows through and tells the player
++    // where it is. No zoom mode: the player fits the aspect.
++    if (PlatformDetection.isCoreElec) {
++      return Positioned.fill(
++        bottom: _pictureBottomInset,
++        child: AmlVideoSurface(key: _videoSurfaceKey),
++      );
++    }
++
+     if (PlatformDetection.isApple || PlatformDetection.isAppleTV) {
+       return Positioned.fill(
+         bottom: _pictureBottomInset,
+@@ -6452,7 +6463,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
+               iconSize: secondaryIconSize,
+               tooltip: l10n.playerTooltipPlaybackQuality,
+             ),
+-          if (shows(OsdButton.zoom))
++          // CoreELEC: the player always fits the aspect inside the hole
++          // (/sys/class/video/axis); it has no crop or stretch to cycle.
++          if (shows(OsdButton.zoom) && !PlatformDetection.isCoreElec)
+             OsdButton.zoom: _buildZoomButton(
+               size: secondaryIconSize,
+               extent: secondaryExtent,
+diff --git a/lib/ui/widgets/aml_video_surface.dart b/lib/ui/widgets/aml_video_surface.dart
+new file mode 100644
+index 000000000..8dc66d31a
+--- /dev/null
++++ b/lib/ui/widgets/aml_video_surface.dart
+@@ -0,0 +1,248 @@
++import 'dart:async';
++import 'dart:ui' show FlutterView;
++
++import 'package:flutter/rendering.dart';
++import 'package:flutter/scheduler.dart';
++import 'package:flutter/widgets.dart';
++import 'package:get_it/get_it.dart';
++import 'package:moonfin_shell/moonfin_shell.dart';
++
++import '../../playback/amlogic_player_backend.dart';
++
++/// Receives the video rectangle in output pixels.
++typedef AmlVideoRectSink = void Function(Rect outputRect);
++
++/// The video of libmoonfin_aml on CoreELEC (moonfin_aml.h).
++///
++/// The player shows the picture on the meson video plane, under the plane
++/// flutter-pi draws the UI on. This widget leaves a hole in the UI for it:
++/// it paints fully transparent pixels (alpha 0, BlendMode.src, so whatever
++/// was painted under it in the same layer is replaced, not blended), and
++/// after every frame in which it moved or resized it sends its global
++/// rectangle, in output pixels, to the player's setVideoRect. The player
++/// fits the title's aspect inside that rectangle (/sys/class/video/axis).
++///
++/// Output pixels: rect x devicePixelRatio x (output size / render size).
++/// Dart only sees the render size (FLUTTERPI_RENDER_SIZE, 1920x1080); the
++/// output size comes from the shell as MOONFIN_OUTPUT_SIZE (3840x2160).
++///
++/// Rules for the places that use it:
++/// - No Opacity, ColorFiltered, ShaderMask or BackdropFilter above it: they
++///   draw it into a separate layer and blend that layer back, which turns
++///   the hole into whatever was under the layer.
++/// - Anything painted over it (OSD, trickplay tiles, scrims, dialogs) shows
++///   over the picture as normal.
++/// - Several can be mounted at once (the player screen and the mini player
++///   during a route change): the one mounted last places the video, and when
++///   it goes the one before it takes over again.
++class AmlVideoSurface extends StatelessWidget {
++  const AmlVideoSurface({
++    super.key,
++    this.backend,
++    this.sink,
++    this.outputSize,
++    this.subtitles,
++  });
++
++  /// Defaults to the registered AmlogicPlayerBackend.
++  final AmlogicPlayerBackend? backend;
++
++  /// Where rectangles go. Defaults to [backend]'s setVideoRect.
++  final AmlVideoRectSink? sink;
++
++  /// Defaults to ShellOutput.outputSize (MOONFIN_OUTPUT_SIZE), else the
++  /// render size.
++  final Size? outputSize;
++
++  /// Drawn over the hole, in the same box (the subtitle overlay).
++  final Widget? subtitles;
++
++  @override
++  Widget build(BuildContext context) {
++    final b =
++        backend ??
++        (GetIt.instance.isRegistered<AmlogicPlayerBackend>()
++            ? GetIt.instance<AmlogicPlayerBackend>()
++            : null);
++    final AmlVideoRectSink target =
++        sink ?? (b == null ? (Rect _) {} : (Rect r) => unawaited(b.setVideoRect(r)));
++    final hole = AmlVideoHole(
++      view: View.of(context),
++      outputSize: outputSize ?? ShellOutput.outputSize,
++      sink: target,
++      onTakeOver: sink == null ? b?.invalidateVideoRect : null,
++    );
++    final overlay = subtitles;
++    if (overlay == null) return hole;
++    return Stack(
++      fit: StackFit.expand,
++      children: [hole, overlay],
++    );
++  }
++}
++
++/// The transparent box itself; see [AmlVideoSurface].
++class AmlVideoHole extends LeafRenderObjectWidget {
++  const AmlVideoHole({
++    super.key,
++    required this.view,
++    required this.sink,
++    this.outputSize,
++    this.onTakeOver,
++  });
++
++  final FlutterView view;
++  final AmlVideoRectSink sink;
++  final Size? outputSize;
++
++  /// Called when this hole becomes the one that places the video, before it
++  /// sends its rectangle (the sink must not drop it as a repeat).
++  final VoidCallback? onTakeOver;
++
++  @override
++  RenderAmlVideoHole createRenderObject(BuildContext context) =>
++      RenderAmlVideoHole(
++        view: view,
++        sink: sink,
++        outputSize: outputSize,
++        onTakeOver: onTakeOver,
++      );
++
++  @override
++  void updateRenderObject(
++    BuildContext context,
++    RenderAmlVideoHole renderObject,
++  ) {
++    renderObject
++      ..view = view
++      ..sink = sink
++      ..outputSize = outputSize
++      ..onTakeOver = onTakeOver;
++  }
++}
++
++class RenderAmlVideoHole extends RenderBox {
++  RenderAmlVideoHole({
++    required FlutterView view,
++    required this.sink,
++    Size? outputSize,
++    this.onTakeOver,
++    // The fields have setters that reset the sent rectangle, so they are
++    // private with public setters rather than initializing formals.
++    // ignore: prefer_initializing_formals
++  }) : _view = view,
++       // ignore: prefer_initializing_formals
++       _outputSize = outputSize;
++
++  /// The mounted holes, oldest first. The last one places the video.
++  static final List<RenderAmlVideoHole> _active = <RenderAmlVideoHole>[];
++
++  @visibleForTesting
++  static int get activeCount => _active.length;
++
++  AmlVideoRectSink sink;
++  VoidCallback? onTakeOver;
++
++  FlutterView _view;
++  set view(FlutterView v) {
++    if (identical(v, _view)) return;
++    _view = v;
++    _sent = null;
++  }
++
++  Size? _outputSize;
++  set outputSize(Size? v) {
++    if (v == _outputSize) return;
++    _outputSize = v;
++    _sent = null;
++  }
++
++  Rect? _sent;
++  bool _painted = false;
++  bool _checkScheduled = false;
++
++  /// The last rectangle sent, in output pixels.
++  @visibleForTesting
++  Rect? get sentRect => _sent;
++
++  bool get _isTop => _active.isNotEmpty && identical(_active.last, this);
++
++  @override
++  bool get sizedByParent => true;
++
++  @override
++  Size computeDryLayout(BoxConstraints constraints) => constraints.biggest;
++
++  @override
++  bool hitTestSelf(Offset position) => false;
++
++  @override
++  void attach(PipelineOwner owner) {
++    super.attach(owner);
++    _active.remove(this);
++    _active.add(this);
++    _sent = null;
++    onTakeOver?.call();
++    _scheduleCheck();
++  }
++
++  @override
++  void detach() {
++    final wasTop = _isTop;
++    _active.remove(this);
++    _painted = false;
++    super.detach();
++    if (wasTop && _active.isNotEmpty) {
++      final next = _active.last;
++      next._sent = null;
++      next.onTakeOver?.call();
++      next._scheduleCheck();
++      SchedulerBinding.instance.scheduleFrame();
++    }
++  }
++
++  @override
++  void paint(PaintingContext context, Offset offset) {
++    // Alpha 0 written as it is, replacing whatever this layer held there.
++    context.canvas.drawRect(
++      offset & size,
++      Paint()
++        ..color = const Color(0x00000000)
++        ..blendMode = BlendMode.src,
++    );
++    _painted = true;
++    _scheduleCheck();
++  }
++
++  // One check after every frame while mounted. It does not ask for frames:
++  // nothing can move without one.
++  void _scheduleCheck() {
++    if (_checkScheduled) return;
++    _checkScheduled = true;
++    SchedulerBinding.instance.addPostFrameCallback((_) {
++      _checkScheduled = false;
++      if (!attached) return;
++      _check();
++      _scheduleCheck();
++    });
++  }
++
++  void _check() {
++    if (!_isTop || !_painted || !hasSize || size.isEmpty) return;
++    final global = MatrixUtils.transformRect(
++      getTransformTo(null),
++      Offset.zero & size,
++    );
++    final out = ShellOutput.toOutputPixels(global, _view, output: _outputSize);
++    if (out == _sent) return;
++    _sent = out;
++    sink(out);
++  }
++
++  @override
++  void debugFillProperties(DiagnosticPropertiesBuilder properties) {
++    super.debugFillProperties(properties);
++    properties.add(DiagnosticsProperty<Rect?>('sentRect', _sent));
++    properties.add(FlagProperty('top', value: _isTop, ifTrue: 'places video'));
++  }
++}
+diff --git a/lib/ui/widgets/live_tv/live_tv_mini_player.dart b/lib/ui/widgets/live_tv/live_tv_mini_player.dart
+index 4f291dae0..56480514f 100644
+--- a/lib/ui/widgets/live_tv/live_tv_mini_player.dart
++++ b/lib/ui/widgets/live_tv/live_tv_mini_player.dart
+@@ -12,6 +12,7 @@ import 'package:playback_core/playback_core.dart';
+ import '../../../playback/media_kit_player_backend.dart';
+ import '../../../playback/media3_player_backend.dart';
+ import '../aether_video_view.dart';
++import '../aml_video_surface.dart';
+ import '../../../preference/preference_constants.dart';
+ import '../../../preference/user_preferences.dart';
+ import '../../../util/platform_detection.dart';
+@@ -276,6 +277,12 @@ class _LiveTvMiniPlayerState extends State<LiveTvMiniPlayer> {
+     }
+     if (PlatformDetection.isAppleTV) return null;
+ 
++    // CoreELEC: the video plane shows through this tile while the channel
++    // plays.
++    if (PlatformDetection.isCoreElec) {
++      return const AmlVideoSurface();
++    }
++
+     if (PlatformDetection.isIOS || PlatformDetection.isMacOS) {
+       return const AetherVideoView();
+     }
+diff --git a/lib/ui/widgets/video_mini_player.dart b/lib/ui/widgets/video_mini_player.dart
+index fb47e2c5f..260cdb49d 100644
+--- a/lib/ui/widgets/video_mini_player.dart
++++ b/lib/ui/widgets/video_mini_player.dart
+@@ -24,6 +24,7 @@ import '../../playback/hdr_composition.dart';
+ import '../../playback/apple_player_ui.dart';
+ import '../../playback/media_kit_player_backend.dart';
+ import '../../playback/native_apple_player_backend.dart';
++import 'aml_video_surface.dart';
+ import '../../preference/preference_constants.dart';
+ import '../../preference/user_preferences.dart';
+ import '../../util/auto_hdr_switcher.dart';
+@@ -896,7 +897,11 @@ class _VideoThumbnail extends StatelessWidget {
+           child: SizedBox(
+             height: height,
+             width: height * 16 / 9,
+-            child: !PlatformDetection.isMacOS
++            // CoreELEC: the player moves its video plane into this
++            // thumbnail; the rounded corners are UI painted over it.
++            child: PlatformDetection.isCoreElec
++                ? const AmlVideoSurface()
++                : !PlatformDetection.isMacOS
+                 ? const _MpvVideoSurface()
+                 : const ColoredBox(
+                     color: Colors.black,
+diff --git a/test/coreelec/aml_video_surface_test.dart b/test/coreelec/aml_video_surface_test.dart
+new file mode 100644
+index 000000000..405c7dad7
+--- /dev/null
++++ b/test/coreelec/aml_video_surface_test.dart
+@@ -0,0 +1,201 @@
++import 'dart:ui' as ui;
++
++import 'package:flutter/material.dart';
++import 'package:flutter/rendering.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:jellyfin_preference/jellyfin_preference.dart';
++import 'package:moonfin/playback/amlogic_player_backend.dart';
++import 'package:moonfin/preference/user_preferences.dart';
++import 'package:moonfin/ui/widgets/aml_video_surface.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++
++import 'fake_aml_channel.dart';
++
++const _output = Size(3840, 2160);
++
++/// The box as flutter-pi runs it: a 1920x1080 render at pixel ratio 1.
++void _boxView(WidgetTester tester) {
++  tester.view.physicalSize = const Size(1920, 1080);
++  tester.view.devicePixelRatio = 1;
++  addTearDown(tester.view.reset);
++}
++
++Widget _at(Rect r, Widget child, {Widget? under}) => Directionality(
++  textDirection: TextDirection.ltr,
++  child: Stack(
++    children: [
++      Positioned.fill(child: under ?? const ColoredBox(color: Colors.black)),
++      Positioned.fromRect(rect: r, child: child),
++    ],
++  ),
++);
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  testWidgets('sends its rectangle in output pixels, and again when it moves', (
++    tester,
++  ) async {
++    _boxView(tester);
++    final sent = <Rect>[];
++    Widget surface() => AmlVideoSurface(sink: sent.add, outputSize: _output);
++
++    await tester.pumpWidget(_at(const Rect.fromLTWH(100, 50, 640, 360), surface()));
++    await tester.pump();
++    expect(sent, [const Rect.fromLTWH(200, 100, 1280, 720)]);
++
++    // A rebuild that changes nothing sends nothing.
++    await tester.pumpWidget(_at(const Rect.fromLTWH(100, 50, 640, 360), surface()));
++    await tester.pump();
++    expect(sent, hasLength(1));
++
++    // Full screen: the whole 4K output.
++    await tester.pumpWidget(_at(const Rect.fromLTWH(0, 0, 1920, 1080), surface()));
++    await tester.pump();
++    expect(sent.last, const Rect.fromLTWH(0, 0, 3840, 2160));
++  });
++
++  testWidgets('follows an animated rectangle frame by frame', (tester) async {
++    _boxView(tester);
++    final sent = <Rect>[];
++    var big = false;
++    late StateSetter setState;
++    await tester.pumpWidget(
++      Directionality(
++        textDirection: TextDirection.ltr,
++        child: StatefulBuilder(
++          builder: (context, set) {
++            setState = set;
++            return Stack(
++              children: [
++                AnimatedPositioned.fromRect(
++                  duration: const Duration(milliseconds: 300),
++                  rect: big
++                      ? const Rect.fromLTWH(0, 0, 1920, 1080)
++                      : const Rect.fromLTWH(1440, 810, 480, 270),
++                  child: AmlVideoSurface(sink: sent.add, outputSize: _output),
++                ),
++              ],
++            );
++          },
++        ),
++      ),
++    );
++    await tester.pump();
++    expect(sent.single, const Rect.fromLTWH(2880, 1620, 960, 540));
++    setState(() => big = true);
++    for (var i = 0; i < 10; i++) {
++      await tester.pump(const Duration(milliseconds: 40));
++    }
++    await tester.pumpAndSettle();
++    await tester.pump();
++    expect(sent.length, greaterThan(5));
++    expect(sent.last, const Rect.fromLTWH(0, 0, 3840, 2160));
++  });
++
++  testWidgets('the pixels are alpha 0 over an opaque background; UI on top stays', (
++    tester,
++  ) async {
++    _boxView(tester);
++    final key = GlobalKey();
++    await tester.pumpWidget(
++      RepaintBoundary(
++        key: key,
++        child: _at(
++          const Rect.fromLTWH(100, 100, 400, 200),
++          Stack(
++            fit: StackFit.expand,
++            children: [
++              AmlVideoSurface(sink: (_) {}, outputSize: _output),
++              // An OSD element over the picture.
++              const Align(
++                alignment: Alignment.bottomRight,
++                child: SizedBox(
++                  width: 50,
++                  height: 50,
++                  child: ColoredBox(color: Color(0xFFFF0000)),
++                ),
++              ),
++            ],
++          ),
++        ),
++      ),
++    );
++    final boundary =
++        key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
++    final bytes = await tester.runAsync(() async {
++      final image = await boundary.toImage();
++      final data = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
++      return (data!, image.width);
++    });
++    final (data, width) = bytes!;
++    int px(int x, int y, int c) => data.getUint8((y * width + x) * 4 + c);
++    // Inside the hole: transparent, the black under it replaced.
++    expect(px(200, 150, 3), 0);
++    // Outside: the opaque black UI.
++    expect(px(50, 50, 3), 255);
++    expect(px(50, 50, 0), 0);
++    // The OSD square over the hole.
++    expect(px(480, 280, 0), 255);
++    expect(px(480, 280, 3), 255);
++  });
++
++  testWidgets('the surface mounted last places the video; the earlier one takes over again', (
++    tester,
++  ) async {
++    _boxView(tester);
++    final screen = <Rect>[];
++    final mini = <Rect>[];
++    Widget build({required bool showMini}) => Directionality(
++      textDirection: TextDirection.ltr,
++      child: Stack(
++        children: [
++          Positioned.fill(
++            child: AmlVideoSurface(sink: screen.add, outputSize: _output),
++          ),
++          if (showMini)
++            Positioned(
++              right: 20,
++              bottom: 20,
++              width: 160,
++              height: 90,
++              child: AmlVideoSurface(sink: mini.add, outputSize: _output),
++            ),
++        ],
++      ),
++    );
++    await tester.pumpWidget(build(showMini: false));
++    await tester.pump();
++    expect(screen, [const Rect.fromLTWH(0, 0, 3840, 2160)]);
++    await tester.pumpWidget(build(showMini: true));
++    await tester.pump();
++    expect(mini, [const Rect.fromLTWH(3480, 1940, 320, 180)]);
++    expect(screen, hasLength(1));
++    await tester.pumpWidget(build(showMini: false));
++    await tester.pump();
++    await tester.pump();
++    expect(screen, [
++      const Rect.fromLTWH(0, 0, 3840, 2160),
++      const Rect.fromLTWH(0, 0, 3840, 2160),
++    ]);
++    expect(RenderAmlVideoHole.activeCount, 1);
++  });
++
++  testWidgets('without a sink it drives the backend setVideoRect', (tester) async {
++    _boxView(tester);
++    SharedPreferences.setMockInitialValues(<String, Object>{});
++    final store = PreferenceStore();
++    await tester.runAsync(store.init);
++    final channel = FakeAmlChannel();
++    final backend = AmlogicPlayerBackend(UserPreferences(store), channel: channel);
++    addTearDown(backend.dispose);
++    await tester.pumpWidget(
++      _at(
++        const Rect.fromLTWH(0, 0, 1920, 1080),
++        AmlVideoSurface(backend: backend, outputSize: _output),
++      ),
++    );
++    await tester.pump();
++    expect(channel.log, ['setVideoRect {"x":0,"y":0,"w":3840,"h":2160}']);
++  });
++}
+diff --git a/test/coreelec/player_screen_integration_test.dart b/test/coreelec/player_screen_integration_test.dart
+new file mode 100644
+index 000000000..4f633608a
+--- /dev/null
++++ b/test/coreelec/player_screen_integration_test.dart
+@@ -0,0 +1,49 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:jellyfin_preference/jellyfin_preference.dart';
++import 'package:moonfin/playback/amlogic_player_backend.dart';
++import 'package:moonfin/playback/delay_limits.dart';
++import 'package:moonfin/playback/playback_info_sections.dart';
++import 'package:moonfin/preference/user_preferences.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++
++import 'fake_aml_channel.dart';
++
++/// The places outside the player screen's video surface that ask which
++/// backend plays (every `is MediaKitPlayerBackend` /
++/// `is Media3PlayerBackend` site handles the new backend explicitly).
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  late AmlogicPlayerBackend backend;
++  late FakeAmlChannel channel;
++
++  setUp(() async {
++    SharedPreferences.setMockInitialValues(<String, Object>{});
++    final store = PreferenceStore();
++    await store.init();
++    channel = FakeAmlChannel();
++    backend = AmlogicPlayerBackend(UserPreferences(store), channel: channel);
++  });
++  tearDown(() async {
++    backend.dispose();
++    await channel.close();
++  });
++
++  test('delay limits: the player range for audio, anything for subtitles', () {
++    expect(delayLimitsFor(backend, audio: true), (-10.0, 10.0));
++    expect(delayLimitsFor(backend, audio: false), (null, null));
++  });
++
++  test('the info panel names the engine and what it sends', () async {
++    expect(playerEngineName(backend), 'libmoonfin_aml');
++    await backend.play(const <String, dynamic>{'url': 'http://x/'});
++    for (final e in amlplayLog('amlplay_dv_p7_fel.jsonl').take(7)) {
++      channel.emit(e);
++    }
++    await Future<void>.delayed(Duration.zero);
++    expect(
++      playerEngineName(backend),
++      'libmoonfin_aml (Dolby Vision P7 FEL, 2160p60hz, truehd-passthrough)',
++    );
++  });
++}

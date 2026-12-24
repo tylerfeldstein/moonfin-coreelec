@@ -1,0 +1,215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Moonfin for CoreELEC <moonfin-coreelec@localhost>
+Date: Thu, 10 Dec 2026 12:29:06 -0500
+Subject: [PATCH 10/13] coreelec: wait for a server whose disks are asleep
+
+The manager gave an online title 15 s to become ready and then asked for a
+transcode. A NAS with sleeping disks needs about 30 s, so the first play of
+the evening lost Dolby Vision and lossless audio.
+
+A backend may now answer StartupPatience: how long to wait, and whether the
+player has already failed. The Amlogic backend waits 75 s (its player gives
+up after 60 s) and a reported failure falls back at once. Other backends
+keep the 15 s.
+---
+ lib/playback/amlogic_player_backend.dart      |  16 ++-
+ .../lib/src/playback_manager.dart             |  10 +-
+ .../playback_core/lib/src/player_backend.dart |  12 +++
+ test/coreelec/sleeping_server_test.dart       | 101 ++++++++++++++++++
+ 4 files changed, 136 insertions(+), 3 deletions(-)
+ create mode 100644 test/coreelec/sleeping_server_test.dart
+
+diff --git a/lib/playback/amlogic_player_backend.dart b/lib/playback/amlogic_player_backend.dart
+index 163ddd8aa..0ec0f9791 100644
+--- a/lib/playback/amlogic_player_backend.dart
++++ b/lib/playback/amlogic_player_backend.dart
+@@ -100,7 +100,9 @@ class AmlTracks {
+ ///   player screen with Moonfin's subtitle style.
+ /// - the video sits on its own plane under the UI; [setVideoRect] places it
+ ///   (AmlVideoSurface calls it).
+-class AmlogicPlayerBackend extends PlayerBackend with SubtitleDelayState {
++class AmlogicPlayerBackend extends PlayerBackend
++    with SubtitleDelayState
++    implements StartupPatience {
+   AmlogicPlayerBackend(
+     this._prefs, {
+     AmlPlayerChannel? channel,
+@@ -644,7 +646,17 @@ class AmlogicPlayerBackend extends PlayerBackend with SubtitleDelayState {
+ 
+   @override
+   Future<void> waitForTracksReady() =>
+-      _tracksReady.future.timeout(const Duration(seconds: 15), onTimeout: () {});
++      _tracksReady.future.timeout(startupReadyTimeout, onTimeout: () {});
++
++  /// A NAS whose disks sleep takes about 30 s to send the first byte. The
++  /// player waits up to 60 s and then reports an error ([startupFailed]), so
++  /// this only has to be longer. Giving up sooner would trade the original,
++  /// with its Dolby Vision and lossless audio, for a transcode.
++  @override
++  Duration get startupReadyTimeout => const Duration(seconds: 75);
++
++  @override
++  bool get startupFailed => !_awaitingOpen && _state == 'error';
+ 
+   /// The player lists every embedded subtitle in its first tracks event.
+   @override
+diff --git a/packages/playback_core/lib/src/playback_manager.dart b/packages/playback_core/lib/src/playback_manager.dart
+index 554483dd6..66479224b 100644
+--- a/packages/playback_core/lib/src/playback_manager.dart
++++ b/packages/playback_core/lib/src/playback_manager.dart
+@@ -4045,9 +4045,12 @@ class PlaybackManager implements AudioOwnable {
+             playMethod: resolution.playMethod.name,
+           ),
+         );
++        final patience = _backend!;
+         mediaReady = await _waitForMediaReady(
+           isTranscode: resolution.playMethod == StreamPlayMethod.transcode,
+-          timeout: _onlineStartupReadyTimeout,
++          timeout: patience is StartupPatience
++              ? (patience as StartupPatience).startupReadyTimeout
++              : _onlineStartupReadyTimeout,
+         );
+       } else {
+         mediaReady = true;
+@@ -4593,6 +4596,11 @@ class PlaybackManager implements AudioOwnable {
+       if (isReady()) {
+         return true;
+       }
++      final backend = _backend;
++      if (backend is StartupPatience &&
++          (backend as StartupPatience).startupFailed) {
++        return false;
++      }
+     }
+     return false;
+   }
+diff --git a/packages/playback_core/lib/src/player_backend.dart b/packages/playback_core/lib/src/player_backend.dart
+index ab38c4033..16a06c1b3 100644
+--- a/packages/playback_core/lib/src/player_backend.dart
++++ b/packages/playback_core/lib/src/player_backend.dart
+@@ -112,6 +112,18 @@ mixin SubtitleDelayState {
+   }
+ }
+ 
++/// A [PlayerBackend] that waits for a slow server itself and reports its own
++/// failure. A backend without it keeps the manager's own startup limit.
++abstract interface class StartupPatience {
++  /// How long an online title may take to become ready before the manager
++  /// gives up on it and asks the server for a transcode.
++  Duration get startupReadyTimeout;
++
++  /// Whether the player has already reported that the title being opened
++  /// cannot be played, so waiting any longer for it is pointless.
++  bool get startupFailed;
++}
++
+ abstract class PlayerBackend {
+   Future<void> play(
+     dynamic mediaItem, {
+diff --git a/test/coreelec/sleeping_server_test.dart b/test/coreelec/sleeping_server_test.dart
+new file mode 100644
+index 000000000..c435f7a6e
+--- /dev/null
++++ b/test/coreelec/sleeping_server_test.dart
+@@ -0,0 +1,101 @@
++import 'package:fake_async/fake_async.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:jellyfin_preference/jellyfin_preference.dart';
++import 'package:moonfin/playback/amlogic_player_backend.dart';
++import 'package:moonfin/preference/user_preferences.dart';
++import 'package:playback_core/playback_core.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++
++import 'fake_aml_channel.dart';
++
++/// Offers the original file first, and a transcode once direct play is off.
++class _Resolver extends MediaStreamResolver {
++  final List<StreamPlayMethod> answered = [];
++
++  @override
++  Future<StreamResolutionResult> resolve(
++    dynamic mediaItem, {
++    Map<String, dynamic>? deviceProfile,
++    int? maxStreamingBitrate,
++    int? audioStreamIndex,
++    int? subtitleStreamIndex,
++    int? startTimeTicks,
++    String? mediaSourceId,
++    bool pinMediaSource = false,
++    bool enableDirectPlay = true,
++    bool enableDirectStream = true,
++    bool enableTranscoding = true,
++  }) async {
++    final method = enableDirectPlay
++        ? StreamPlayMethod.directPlay
++        : StreamPlayMethod.transcode;
++    answered.add(method);
++    return StreamResolutionResult(
++      streamUrl: 'http://jellyfin:8096/${method.name}',
++      mediaSourceId: 'source',
++      playMethod: method,
++    );
++  }
++}
++
++/// The real manager on the real Amlogic backend, with only the player channel
++/// and the server faked, in a clock the test moves.
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  void run(void Function(FakeAsync, FakeAmlChannel, _Resolver) body) {
++    fakeAsync((async) {
++      SharedPreferences.setMockInitialValues(<String, Object>{});
++      final store = PreferenceStore();
++      store.init();
++      async.flushMicrotasks();
++      final channel = FakeAmlChannel();
++      final backend = AmlogicPlayerBackend(
++        UserPreferences(store),
++        channel: channel,
++        clock: FakeStopwatch(),
++      );
++      final resolver = _Resolver();
++      final manager = PlaybackManager()
++        ..setBackend(backend)
++        ..setResolver(resolver);
++      manager
++          .playItems(<dynamic>[
++            <String, dynamic>{'Id': 'movie', 'Type': 'Movie'},
++          ])
++          .catchError((Object _) {});
++      async.flushMicrotasks();
++      expect(channel.methods, contains('open'));
++      body(async, channel, resolver);
++      manager.dispose();
++      async.elapse(const Duration(minutes: 3));
++    });
++  }
++
++  test('disks that need 40 s to wake still give the original file', () {
++    run((async, channel, resolver) {
++      channel.emit({'type': 'state', 'state': 'opening'});
++      async.elapse(const Duration(seconds: 40));
++      expect(channel.methods, isNot(contains('stop')));
++      channel.emit({'type': 'duration', 'ms': 7800000});
++      channel.emit({'type': 'state', 'state': 'playing'});
++      async.elapse(const Duration(seconds: 2));
++      expect(resolver.answered, [StreamPlayMethod.directPlay]);
++    });
++  });
++
++  test('a title the player cannot open falls back at once', () {
++    run((async, channel, resolver) {
++      channel.emit({'type': 'state', 'state': 'opening'});
++      async.elapse(const Duration(seconds: 1));
++      channel.emit({
++        'type': 'error', 'code': -3, 'name': 'io',
++        'message': 'cannot open', 'recoverable': false,
++      });
++      channel.emit({'type': 'state', 'state': 'error'});
++      async.elapse(const Duration(seconds: 2));
++      expect(resolver.answered,
++          [StreamPlayMethod.directPlay, StreamPlayMethod.transcode]);
++    });
++  });
++}

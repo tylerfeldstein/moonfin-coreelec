@@ -1,0 +1,44 @@
+diff --git a/src/platformchannel.c b/src/platformchannel.c
+index 27293e8..07fc8c2 100644
+--- a/src/platformchannel.c
++++ b/src/platformchannel.c
+@@ -431,6 +431,20 @@ int platch_write_value_to_buffer_std(struct std_value *value, uint8_t **pbuffer)
+ 
+     return 0;
+ }
++/*
++ * Moonfin: write a JSON number the way Dart's JSON codec reads it back. "%g" turns integers above 999999 into
++ * exponent form ("2.69025e+08"), which Dart decodes as a double, and loses digits: the flutter/keyevent message for
++ * every XF86 keysym (0x1008xxxx: Back, HomePage, Search, media and colour keys) then fails in
++ * RawKeyEvent.fromMessage ("type 'double' is not a subtype of type 'int?'") and the key never reaches the app.
++ * Integral values within the exactly representable range are written as integers, everything else with 17 digits.
++ */
++static int format_json_number(char *buf, size_t size, double v) {
++    if (v > -9007199254740992.0 && v < 9007199254740992.0 && v == (double) (long long) v) {
++        return snprintf(buf, size, "%lld", (long long) v);
++    }
++    return snprintf(buf, size, "%.17g", v);
++}
++
+ size_t platch_calc_value_size_json(struct json_value *value) {
+     size_t size = 0;
+ 
+@@ -438,7 +452,7 @@ size_t platch_calc_value_size_json(struct json_value *value) {
+         case kJsonNull:
+         case kJsonTrue: return 4;
+         case kJsonFalse: return 5;
+-        case kJsonNumber:; char numBuffer[32]; return sprintf(numBuffer, "%g", value->number_value);
++        case kJsonNumber:; char numBuffer[32]; return format_json_number(numBuffer, sizeof numBuffer, value->number_value);
+         case kJsonString:
+             size = 2;
+ 
+@@ -483,7 +497,8 @@ int platch_write_value_to_buffer_json(struct json_value *value, uint8_t **pbuffe
+         case kJsonNull: *pbuffer += sprintf((char *) *pbuffer, "null"); break;
+         case kJsonTrue: *pbuffer += sprintf((char *) *pbuffer, "true"); break;
+         case kJsonFalse: *pbuffer += sprintf((char *) *pbuffer, "false"); break;
+-        case kJsonNumber: *pbuffer += sprintf((char *) *pbuffer, "%g", value->number_value); break;
++        case kJsonNumber:; char numOut[32]; int numLen = format_json_number(numOut, sizeof numOut, value->number_value);
++            memcpy(*pbuffer, numOut, numLen); *pbuffer += numLen; break;
+         case kJsonString:
+             *((*pbuffer)++) = '\"';
+ 

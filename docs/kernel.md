@@ -1,0 +1,85 @@
+# The kernel fixes
+
+This part is optional. Moonfin runs on CoreELEC's own kernel, and titles with one video layer play well with it. I found a few faults in CoreELEC's kernel and drivers while testing, and sent the repairs to CoreELEC. Until they are part of a CoreELEC release, you can build and install them from here.
+
+## What they repair
+
+| What you see | The fix | At CoreELEC |
+|---|---|---|
+| After a jump in a title with two Dolby Vision layers, the picture stays black until you jump again | [media_modules-0001](../kernel/patches/media_modules-0001-refresh-the-slave-write-pointer.patch) | [media_modules-aml, pull request 18](https://github.com/CoreELEC/media_modules-aml/pull/18) |
+| At some jumps the second layer goes off and on again | [media_modules-0002](../kernel/patches/media_modules-0002-first-picture-dual-layer.patch) | [media_modules-aml, pull request 19](https://github.com/CoreELEC/media_modules-aml/pull/19) |
+| The picture goes black for about a second at a jump | [common_drivers-0001](../kernel/patches/common_drivers-0001-hold-both-layers.patch) | [common_drivers, pull request 73](https://github.com/CoreELEC/common_drivers/pull/73) |
+| Pictures are shown without their second layer, or with the one of another picture | [common_drivers-0002](../kernel/patches/common_drivers-0002-pair-the-layers.patch) | [common_drivers, pull request 74](https://github.com/CoreELEC/common_drivers/pull/74) |
+| The box can crash when the TV or receiver goes off and on | [common_drivers-0003](../kernel/patches/common_drivers-0003-lock-before-the-display-reset.patch), by scm2ejm | [common_drivers, pull request 72](https://github.com/CoreELEC/common_drivers/pull/72) |
+| After a long sleep the Bluetooth remote does not come back until the box is unplugged | [linux-0001](../kernel/patches/linux-0001-bluetooth-finish-the-disconnect-before-a-sleep.patch), and one kernel option turned off | [CoreELEC, pull request 448](https://github.com/CoreELEC/CoreELEC/pull/448) |
+
+The Bluetooth one is still being tested: the fault took several hours of sleep to show up, so it takes time to be sure it is gone. It also disconnects the remote before the box sleeps. If your box can be woken by a Bluetooth remote today, that may stop working with this kernel. On my box the remote doesn't seem to wake it over Bluetooth with or without the fix, so I couldn't try that.
+
+Look at the pull requests before you start. If your CoreELEC version already has the fixes, you don't need this, and the build will stop because a patch no longer fits.
+
+## Before you install
+
+This replaces the kernel the box starts with. The installer keeps CoreELEC's kernel on the box, but if the new one does not start, you can't reach the box over SSH to put it back. Have a CoreELEC USB stick for your box at hand. [If the box does not start](#if-the-box-does-not-start) says what to do with it.
+
+My Ugoos AM9 Pro runs these fixes every day, from a kernel I built before this repository existed. The kernel you build here has the same fixes, plus a small patch of CoreELEC's own for game controllers. I have checked that it builds and that the installer puts it in place and takes it out again, but I haven't started a box with it yet.
+
+## Build
+
+Build Moonfin first, because the kernel build uses what it fetched from the box. Then:
+
+```bash
+./moonfin kernel build
+```
+
+It downloads the kernel and the drivers at the exact versions your CoreELEC was made from, and builds them twice: once without the fixes and once with. It compares the two, and stops if a fix changed something the box's other drivers depend on. That took about 5 minutes on my Mac (Apple M3 Max).
+
+## Install
+
+```bash
+./moonfin kernel install
+```
+
+The installer first checks that the kernel on the box is the one your build started from, and stops without changing anything if not. Restart the box when it is done:
+
+```bash
+ssh root@192.168.1.50 reboot
+```
+
+## Undo
+
+```bash
+./moonfin kernel remove
+```
+
+Restart the box again. CoreELEC's own kernel and drivers are back.
+
+## If the box does not start
+
+1. Start the box from a CoreELEC USB stick, as when you installed it.
+2. Sign in with SSH. The internal storage's boot partition is called `CE_FLASH` if you used the script this guide names. Mount it and put CoreELEC's kernel back:
+
+   ```bash
+   mkdir -p /tmp/flash
+   ```
+
+   ```bash
+   mount LABEL=CE_FLASH /tmp/flash
+   ```
+
+   ```bash
+   cp /tmp/flash/kernel.stock /tmp/flash/kernel.img && md5sum /tmp/flash/kernel.img | sed 's|/.*|target/KERNEL|' > /tmp/flash/kernel.img.md5 && umount /tmp/flash
+   ```
+
+3. Take the stick out and restart.
+
+If CoreELEC runs from a stick or a card, put that in your computer instead. In its `COREELEC` partition, copy `kernel.stock` over `kernel.img` and delete `kernel.img.md5`.
+
+I haven't had to do this, so go through it slowly and check each step.
+
+## What is changed on the box
+
+- `/flash/kernel.img` and its checksum `kernel.img.md5` are replaced. `/flash/kernel.stock` is CoreELEC's own.
+- `/flash/cfgload`, the script that starts the kernel, gets one more line. It makes the box use `kernel.stock` for a single start when you ask for it with `systemctl reboot --reboot-argument=ffv_reboot`. That is a way to compare the two kernels: the next restart takes the new one again.
+- `/storage/moonfin-kernel` has the three drivers and a copy of every file that was replaced. `/storage/.cache/kernel-overlays/50-moonfin-decoder.conf` tells CoreELEC to use the drivers.
+
+A CoreELEC update brings its own kernel and so removes this one. Run `./moonfin kernel remove` before you update, to take the old drivers out too.

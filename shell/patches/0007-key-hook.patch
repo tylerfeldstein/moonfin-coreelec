@@ -1,0 +1,325 @@
+Moonfin shell patch 0007: a key hook every key passes through (src/moonfin_key_hook.[ch]).
+A plugin can drop a key or name its Flutter logical key, sent as specifiedLogicalKey in the GTK key message;
+moonfin_key_inject() sends keys from other sources (HDMI-CEC) down the same path.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index df8727e..9f07696 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -147,6 +147,7 @@ add_library(
+   src/window.c
+   src/dummy_render_surface.c
+   src/plugins/services.c
++  src/moonfin_key_hook.c
+ )
+ 
+ target_link_libraries(flutterpi_module PUBLIC
+diff --git a/src/flutter-pi.c b/src/flutter-pi.c
+index e1246b7..346215a 100644
+--- a/src/flutter-pi.c
++++ b/src/flutter-pi.c
+@@ -1673,7 +1673,15 @@ static void on_xkb_keysym(void *userdata, xkb_keysym_t keysym) {
+ }
+ 
+ static void
+-on_gtk_keyevent(void *userdata, uint32_t unicode_scalar_values, uint32_t key_code, uint32_t scan_code, uint32_t modifiers, bool is_down) {
++on_gtk_keyevent(
++    void *userdata,
++    uint32_t unicode_scalar_values,
++    uint32_t key_code,
++    uint32_t scan_code,
++    uint32_t modifiers,
++    bool is_down,
++    int64_t specified_logical
++) {
+     struct flutterpi *flutterpi;
+     int ok;
+ 
+@@ -1681,7 +1689,7 @@ on_gtk_keyevent(void *userdata, uint32_t unicode_scalar_values, uint32_t key_cod
+     (void) flutterpi;
+ 
+ #ifdef BUILD_RAW_KEYBOARD_PLUGIN
+-    ok = rawkb_send_gtk_keyevent(unicode_scalar_values, key_code, scan_code, modifiers, is_down);
++    ok = rawkb_send_gtk_keyevent(unicode_scalar_values, key_code, scan_code, modifiers, is_down, specified_logical);
+     if (ok != 0) {
+         LOG_ERROR("Error handling keyboard event. rawkb_send_gtk_keyevent: %s\n", strerror(ok));
+         //flutterpi_schedule_exit(flutterpi);
+diff --git a/src/moonfin_key_hook.c b/src/moonfin_key_hook.c
+new file mode 100644
+index 0000000..ef6564c
+--- /dev/null
++++ b/src/moonfin_key_hook.c
+@@ -0,0 +1,87 @@
++// SPDX-License-Identifier: MIT
++/*
++ * Moonfin key hook; see moonfin_key_hook.h.
++ */
++#include "moonfin_key_hook.h"
++
++#include <errno.h>
++#include <pthread.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++
++#include "flutter-pi.h"
++#include "plugins/raw_keyboard.h"
++
++static pthread_mutex_t hook_lock = PTHREAD_MUTEX_INITIALIZER;
++static moonfin_key_filter_t hook_filter;
++static void *hook_userdata;
++
++void moonfin_key_hook_set(moonfin_key_filter_t filter, void *userdata) {
++    pthread_mutex_lock(&hook_lock);
++    hook_filter = filter;
++    hook_userdata = userdata;
++    pthread_mutex_unlock(&hook_lock);
++}
++
++bool moonfin_key_hook_filter(const struct moonfin_key_event *event, int64_t *logical_out) {
++    moonfin_key_filter_t filter;
++    void *userdata;
++
++    *logical_out = 0;
++    pthread_mutex_lock(&hook_lock);
++    filter = hook_filter;
++    userdata = hook_userdata;
++    pthread_mutex_unlock(&hook_lock);
++    if (filter == NULL) {
++        return false;
++    }
++    return filter(userdata, event, logical_out);
++}
++
++struct injected_key {
++    char device[32];
++    uint32_t evdev_code;
++    uint32_t keysym;
++    bool is_down;
++    int64_t logical;
++};
++
++static int on_inject(void *userdata) {
++    struct injected_key *key = userdata;
++    struct timespec ts;
++    int64_t logical = 0;
++
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    struct moonfin_key_event event = {
++        .device = key->device,
++        .evdev_code = key->evdev_code,
++        .keysym = key->keysym,
++        .is_down = key->is_down,
++        .time_usec = (uint64_t) ts.tv_sec * 1000000u + (uint64_t) ts.tv_nsec / 1000u,
++    };
++    if (!moonfin_key_hook_filter(&event, &logical)) {
++#ifdef BUILD_RAW_KEYBOARD_PLUGIN
++        rawkb_send_gtk_keyevent(0, key->keysym, key->evdev_code + 8u, 0, key->is_down, logical != 0 ? logical : key->logical);
++#endif
++    }
++    free(key);
++    return 0;
++}
++
++int moonfin_key_inject(const char *device, uint32_t evdev_code, uint32_t keysym, bool is_down, int64_t logical) {
++    struct injected_key *key = calloc(1, sizeof *key);
++    if (key == NULL) {
++        return ENOMEM;
++    }
++    strncpy(key->device, device != NULL ? device : "", sizeof key->device - 1);
++    key->evdev_code = evdev_code;
++    key->keysym = keysym;
++    key->is_down = is_down;
++    key->logical = logical;
++    int ok = flutterpi_post_platform_task(on_inject, key);
++    if (ok != 0) {
++        free(key);
++    }
++    return ok;
++}
+diff --git a/src/moonfin_key_hook.h b/src/moonfin_key_hook.h
+new file mode 100644
+index 0000000..6081fa4
+--- /dev/null
++++ b/src/moonfin_key_hook.h
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: MIT
++/*
++ * Moonfin: one place every key passes through before it reaches Flutter.
++ *
++ * user_input.c calls moonfin_key_hook_filter() for each libinput key event (the UR02 over Bluetooth, meson-ir, any
++ * keyboard). Keys from elsewhere (HDMI-CEC through libcec) enter with moonfin_key_inject(), which runs the same filter
++ * and sends the same flutter/keyevent message. The filter is installed by a plugin (shell/plugin/input_plugin.c); with
++ * none installed every key passes unchanged, as in upstream flutter-pi.
++ *
++ * The filter can drop a key (return true) or give it a Flutter logical key id, which is sent as "specifiedLogicalKey"
++ * in the GTK key message. The framework uses that id instead of looking the keysym up in its GTK table
++ * (RawKeyEventDataLinux.logicalKey), which has no entry for XF86Select, XF86MenuKB, XF86Red, KEY_INFO and others.
++ */
++#ifndef _FLUTTERPI_SRC_MOONFIN_KEY_HOOK_H
++#define _FLUTTERPI_SRC_MOONFIN_KEY_HOOK_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++struct moonfin_key_event {
++    const char *device;   // libinput device name ("UR02 Keyboard", "meson-ir"), or the injector's name ("cec")
++    uint32_t evdev_code;  // linux/input-event-codes.h KEY_*
++    uint32_t keysym;      // xkb keysym, 0 if none
++    bool is_down;
++    uint64_t time_usec;
++};
++
++// Return true to drop the key. Set *logical_out to a Flutter logical key id to override the framework's mapping;
++// leave it at 0 to keep the framework's own. Runs on the platform thread.
++typedef bool (*moonfin_key_filter_t)(void *userdata, const struct moonfin_key_event *event, int64_t *logical_out);
++
++void moonfin_key_hook_set(moonfin_key_filter_t filter, void *userdata);
++
++bool moonfin_key_hook_filter(const struct moonfin_key_event *event, int64_t *logical_out);
++
++// Send a key as if it came from an input device named `device`. Any thread. `logical` is used when the filter gives
++// none (0 = the framework maps the keysym). Returns 0 or an errno value.
++int moonfin_key_inject(const char *device, uint32_t evdev_code, uint32_t keysym, bool is_down, int64_t logical);
++
++#endif
+diff --git a/src/plugins/raw_keyboard.c b/src/plugins/raw_keyboard.c
+index a814088..557aa9b 100644
+--- a/src/plugins/raw_keyboard.c
++++ b/src/plugins/raw_keyboard.c
+@@ -723,15 +723,23 @@ int rawkb_send_android_keyevent(
+     // clang-format on
+ }
+ 
+-int rawkb_send_gtk_keyevent(uint32_t unicode_scalar_values, uint32_t key_code, uint32_t scan_code, uint32_t modifiers, bool is_down) {
++int rawkb_send_gtk_keyevent(
++    uint32_t unicode_scalar_values,
++    uint32_t key_code,
++    uint32_t scan_code,
++    uint32_t modifiers,
++    bool is_down,
++    int64_t specified_logical
++) {
+     /**
+      * keymap: linux
+-     * toolkit: glfw
++     * toolkit: gtk
+      * unicodeScalarValues: code_point
+      * keyCode: key_code
+      * scanCode: scan_code
+      * modifiers: mods
+      * type: is_down? "keydown" : "keyup"
++     * specifiedLogicalKey: Moonfin, only when given (RawKeyEventDataLinux.specifiedLogicalKey)
+      */
+ 
+     // clang-format off
+@@ -741,9 +749,9 @@ int rawkb_send_gtk_keyevent(uint32_t unicode_scalar_values, uint32_t key_code, u
+             .codec = kJSONMessageCodec,
+             .json_value = {
+                 .type = kJsonObject,
+-                .size = 7,
+-                .keys = (char *[7]){ "keymap", "toolkit", "unicodeScalarValues", "keyCode", "scanCode", "modifiers", "type", },
+-                .values = (struct json_value[7]){
++                .size = specified_logical != 0 ? 8 : 7,
++                .keys = (char *[8]){ "keymap", "toolkit", "unicodeScalarValues", "keyCode", "scanCode", "modifiers", "type", "specifiedLogicalKey", },
++                .values = (struct json_value[8]){
+                     /* keymap */ { .type = kJsonString, .string_value = "linux" },
+                     /* toolkit */ { .type = kJsonString, .string_value = "gtk" },
+                     /* unicodeScalarValues */ { .type = kJsonNumber, .number_value = unicode_scalar_values },
+@@ -751,6 +759,7 @@ int rawkb_send_gtk_keyevent(uint32_t unicode_scalar_values, uint32_t key_code, u
+                     /* scanCode */ { .type = kJsonNumber, .number_value = scan_code },
+                     /* modifiers */ { .type = kJsonNumber, .number_value = modifiers },
+                     /* type */ { .type = kJsonString, .string_value = is_down ? "keydown" : "keyup", },
++                    /* specifiedLogicalKey */ { .type = kJsonNumber, .number_value = (double) specified_logical },
+                 },
+             },
+         },
+@@ -818,7 +827,7 @@ int rawkb_on_key_event(
+         return ok;
+     }
+ 
+-    ok = rawkb_send_gtk_keyevent(plain_codepoint, xkb_keysym, xkb_keycode, modifiers.u32, is_down);
++    ok = rawkb_send_gtk_keyevent(plain_codepoint, xkb_keysym, xkb_keycode, modifiers.u32, is_down, 0);
+     if (ok != 0) {
+         return ok;
+     }
+diff --git a/src/plugins/raw_keyboard.h b/src/plugins/raw_keyboard.h
+index 7bb4459..f48bfad 100644
+--- a/src/plugins/raw_keyboard.h
++++ b/src/plugins/raw_keyboard.h
+@@ -47,7 +47,16 @@ int rawkb_send_android_keyevent(
+     char *character
+ );
+ 
+-int rawkb_send_gtk_keyevent(uint32_t unicode_scalar_values, uint32_t key_code, uint32_t scan_code, uint32_t modifiers, bool is_down);
++// specified_logical: Moonfin. A Flutter logical key id sent as "specifiedLogicalKey" (0 = none, the framework maps
++// key_code through its GTK table).
++int rawkb_send_gtk_keyevent(
++    uint32_t unicode_scalar_values,
++    uint32_t key_code,
++    uint32_t scan_code,
++    uint32_t modifiers,
++    bool is_down,
++    int64_t specified_logical
++);
+ 
+ int rawkb_on_key_event(
+     struct rawkb *rawkb,
+diff --git a/src/user_input.c b/src/user_input.c
+index 652d7df..5968065 100644
+--- a/src/user_input.c
++++ b/src/user_input.c
+@@ -18,6 +18,7 @@
+ #include "compositor_ng.h"
+ #include "flutter-pi.h"
+ #include "keyboard.h"
++#include "moonfin_key_hook.h"
+ #include "util/collection.h"
+ #include "util/logging.h"
+ 
+@@ -732,6 +733,21 @@ static int on_key_event(struct user_input *input, struct libinput_event *event)
+         keysym
+     );
+ 
++    // Moonfin: the key hook can drop the key or name its Flutter logical key (moonfin_key_hook.h).
++    int64_t specified_logical = 0;
++    {
++        struct moonfin_key_event hook_event = {
++            .device = libinput_device_get_name(device),
++            .evdev_code = evdev_keycode,
++            .keysym = keysym,
++            .is_down = key_state == LIBINPUT_KEY_STATE_PRESSED,
++            .time_usec = libinput_event_keyboard_get_time_usec(key_event),
++        };
++        if (moonfin_key_hook_filter(&hook_event, &specified_logical)) {
++            return 0;
++        }
++    }
++
+     if (input->interface.on_switch_vt != NULL && keysym >= XKB_KEY_XF86Switch_VT_1 && keysym <= XKB_KEY_XF86Switch_VT_12) {
+         // "switch VT" keybind
+         input->interface.on_switch_vt(input->userdata, keysym - XKB_KEY_XF86Switch_VT_1 + 1);
+@@ -796,7 +812,8 @@ static int on_key_event(struct user_input *input, struct libinput_event *event)
+             keyboard_state_is_shift_active(data->keyboard_state) | (keyboard_state_is_capslock_active(data->keyboard_state) << 1) |
+                 (keyboard_state_is_ctrl_active(data->keyboard_state) << 2) | (keyboard_state_is_alt_active(data->keyboard_state) << 3) |
+                 (keyboard_state_is_numlock_active(data->keyboard_state) << 4) | (keyboard_state_is_meta_active(data->keyboard_state) << 28),
+-            key_state
++            key_state,
++            specified_logical
+         );
+ 
+         if (utf8_character[0]) {
+diff --git a/src/user_input.h b/src/user_input.h
+index 62a98c1..001a377 100644
+--- a/src/user_input.h
++++ b/src/user_input.h
+@@ -34,7 +34,8 @@ typedef void (*gtk_keyevent_callback_t)(
+     uint32_t key_code,
+     uint32_t scan_code,
+     uint32_t modifiers,
+-    bool is_down
++    bool is_down,
++    int64_t specified_logical  // Moonfin: from the key hook (moonfin_key_hook.h), 0 = none
+ );
+ // clang-format on
+ 

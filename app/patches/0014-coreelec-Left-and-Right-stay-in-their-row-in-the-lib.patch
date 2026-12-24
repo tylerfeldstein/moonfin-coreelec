@@ -1,0 +1,274 @@
+From 79b9762e2c120d6217664e37e79859b9f5e293c2 Mon Sep 17 00:00:00 2001
+From: Moonfin for CoreELEC <moonfin-coreelec@localhost>
+Date: Mon, 21 Dec 2026 19:38:30 -0500
+Subject: [PATCH 14/15] coreelec: Left and Right stay in their row in the
+ library grid
+
+---
+ .../screens/browse/library_browse_screen.dart |  25 +++
+ test/coreelec/library_grid_sideways_test.dart | 189 ++++++++++++++++++
+ 2 files changed, 214 insertions(+)
+ create mode 100644 test/coreelec/library_grid_sideways_test.dart
+
+diff --git a/lib/ui/screens/browse/library_browse_screen.dart b/lib/ui/screens/browse/library_browse_screen.dart
+index fc2bf65..f39a5fe 100644
+--- a/lib/ui/screens/browse/library_browse_screen.dart
++++ b/lib/ui/screens/browse/library_browse_screen.dart
+@@ -1674,6 +1674,9 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
+                       VoidCallback? focusCell(GridSectionCell? target) {
+                         if (target == null) return null;
+                         final cards = groupEntries[target.section].value;
++                        if (target.index < 0 || target.index >= cards.length) {
++                          return null;
++                        }
+                         final node = indexInItems[cards[target.index].id];
+                         if (node == null) return null;
+                         return () => getGridItemFocusNode(node).requestFocus();
+@@ -1700,6 +1703,8 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
+                         isMobile: isMobile,
+                         onTvUp: onTvUp,
+                         onTvDown: onTvDown,
++                        onTvLeft: focusCell((section: s, index: index - 1)),
++                        onTvRight: focusCell((section: s, index: index + 1)),
+                       );
+                     },
+                     childCount: categoryItems.length,
+@@ -1792,6 +1797,8 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
+                       onTvDown:
+                           focusCard(index + crossAxisCount) ??
+                           (_vm.hasMore ? _vm.loadMore : null),
++                      onTvLeft: focusCard(index - 1),
++                      onTvRight: focusCard(index + 1),
+                     ),
+                   );
+                 }, childCount: itemsToDisplay.length),
+@@ -1863,6 +1870,8 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
+     bool paginateOnEdge = true,
+     VoidCallback? onTvUp,
+     VoidCallback? onTvDown,
++    VoidCallback? onTvLeft,
++    VoidCallback? onTvRight,
+   }) {
+     // Section headers throw off the uniform row maths in _scrollToGridRow, so a
+     // grouped card asks the viewport to reveal it and needs its own context.
+@@ -1951,6 +1960,22 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
+               return KeyEventResult.handled;
+             }
+           }
++          // Sideways moves are ours as well, because Up and Down are. The
++          // framework's traversal remembers the card its last sideways move
++          // left and goes back there on the opposite key, unaware of a row
++          // change in between, so Right, Down, Left ended a row too high.
++          if (PlatformDetection.isTV && event.isActionable) {
++            final onTvSideways = event.logicalKey.isRightKey
++                ? onTvRight
++                : event.logicalKey.isLeftKey &&
++                      positionInSection % crossAxisCount != 0
++                ? onTvLeft
++                : null;
++            if (onTvSideways != null) {
++              onTvSideways();
++              return KeyEventResult.handled;
++            }
++          }
+ 
+           if (!paginateOnEdge || (!_vm.hasMore && !_vm.loadingMore)) {
+             return KeyEventResult.ignored;
+diff --git a/test/coreelec/library_grid_sideways_test.dart b/test/coreelec/library_grid_sideways_test.dart
+new file mode 100644
+index 0000000..781f660
+--- /dev/null
++++ b/test/coreelec/library_grid_sideways_test.dart
+@@ -0,0 +1,189 @@
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:get_it/get_it.dart';
++import 'package:go_router/go_router.dart';
++import 'package:mocktail/mocktail.dart';
++import 'package:moonfin/data/repositories/mdblist_repository.dart';
++import 'package:moonfin/data/repositories/tmdb_repository.dart';
++import 'package:moonfin/data/services/background_service.dart';
++import 'package:moonfin/data/services/media_server_client_factory.dart';
++import 'package:moonfin/data/services/plugin_sync_service.dart';
++import 'package:moonfin/data/services/row_data_source.dart';
++import 'package:moonfin/l10n/app_localizations.dart';
++import 'package:moonfin/preference/preference_constants.dart'
++    show LibraryStyle, NavbarPosition;
++import 'package:moonfin/preference/user_preferences.dart';
++import 'package:moonfin/ui/screens/browse/library_browse_screen.dart';
++import 'package:moonfin/ui/theme/app_theme.dart';
++import 'package:moonfin/ui/widgets/media_card.dart';
++import 'package:moonfin_design/moonfin_design.dart';
++import 'package:server_core/server_core.dart';
++
++import '../support/focus_crawler.dart';
++import '../ui/widgets/bottom_nav/bottom_nav_fakes.dart';
++
++class _MockClient extends Mock implements MediaServerClient {}
++
++class _MockClientFactory extends Mock implements MediaServerClientFactory {}
++
++class _MockPluginSync extends Mock implements PluginSyncService {}
++
++/// A movie library of forty titles.
++class _MoviesItemsApi extends Fake implements ItemsApi {
++  @override
++  dynamic noSuchMethod(Invocation invocation) {
++    if (invocation.memberName == #getItem) {
++      return Future.value(const {
++        'Id': 'lib-1',
++        'Name': 'Movies',
++        'Type': 'CollectionFolder',
++        'CollectionType': 'movies',
++      });
++    }
++    return Future.value({
++      'Items': [
++        for (var i = 0; i < 40; i++)
++          {
++            'Id': 'movie-$i',
++            'Name': 'Movie $i',
++            'Type': 'Movie',
++            'ServerId': 'server',
++            'ProductionYear': 2000 + i,
++            'UserData': {'Played': false, 'IsFavorite': false},
++          },
++      ],
++      'TotalRecordCount': 40,
++    });
++  }
++}
++
++class _MockImageApi extends Mock implements ImageApi {}
++
++class _FakeBackgroundService extends Fake implements BackgroundService {
++  @override
++  Stream<String?> get backgroundStream => const Stream.empty();
++
++  @override
++  dynamic noSuchMethod(Invocation invocation) => null;
++}
++
++/// [screen] pushed over a home route, on a TV, under [themeId].
++Future<void> _pumpLibrary(
++  WidgetTester tester,
++  String themeId,
++  Widget screen,
++) async {
++  useTvView(tester);
++  ThemeRegistry.setActiveById(themeId);
++  final router = GoRouter(
++    initialLocation: '/library',
++    routes: [
++      GoRoute(
++        path: '/',
++        builder: (_, _) => const SizedBox.shrink(),
++        routes: [GoRoute(path: 'library', builder: (_, _) => screen)],
++      ),
++    ],
++    errorBuilder: (_, state) => Scaffold(body: Text(state.uri.toString())),
++  );
++  addTearDown(router.dispose);
++  await tester.pumpWidget(
++    MaterialApp.router(
++      theme: AppTheme.buildTheme(ThemeRegistry.active),
++      localizationsDelegates: AppLocalizations.localizationsDelegates,
++      supportedLocales: AppLocalizations.supportedLocales,
++      builder: tvAppBuilder,
++      routerConfig: router,
++    ),
++  );
++  await tester.pump(const Duration(seconds: 2));
++  await settleFocus(tester);
++}
++
++/// The title of the card in focus.
++String? _focusedTitle() => FocusManager.instance.primaryFocus?.context
++    ?.findAncestorWidgetOfExactType<MediaCard>()
++    ?.title;
++
++void main() {
++  late UserPreferences prefs;
++
++  setUp(() async {
++    prefs = (await setUpBottomNav()).prefs;
++    await prefs.set(UserPreferences.navbarPosition, NavbarPosition.top);
++    final client = _MockClient();
++    when(() => client.baseUrl).thenReturn('http://server');
++    when(() => client.userId).thenReturn('user-1');
++    when(() => client.serverType).thenReturn(ServerType.jellyfin);
++    when(() => client.itemsApi).thenReturn(_MoviesItemsApi());
++    when(() => client.imageApi).thenReturn(_MockImageApi());
++    final factory = _MockClientFactory();
++    when(() => factory.clientForServerOrActive(any())).thenReturn(client);
++    final plugin = _MockPluginSync();
++    when(() => plugin.seerrAvailable).thenReturn(false);
++    when(() => plugin.pluginAvailable).thenReturn(false);
++    when(() => plugin.calendarAvailable).thenReturn(false);
++    final tmdb = TmdbRepository(client);
++    GetIt.instance
++      ..unregister<PluginSyncService>()
++      ..registerSingleton<PluginSyncService>(plugin)
++      ..unregister<MediaServerClientFactory>()
++      ..registerSingleton<MediaServerClientFactory>(factory)
++      ..registerSingleton<MediaServerClient>(client)
++      ..registerSingleton<MdbListRepository>(MdbListRepository(client, tmdb))
++      ..registerSingleton<RowDataSource>(RowDataSource(client))
++      ..registerSingleton<BackgroundService>(_FakeBackgroundService());
++  });
++
++  tearDown(tearDownBottomNav);
++
++
++  Future<int> press(WidgetTester tester, LogicalKeyboardKey key) async {
++    await tester.sendKeyEvent(key);
++    await tester.pump(const Duration(milliseconds: 400));
++    await settleFocus(tester);
++    return int.parse(_focusedTitle()!.split(' ').last);
++  }
++
++  const left = LogicalKeyboardKey.arrowLeft;
++  const right = LogicalKeyboardKey.arrowRight;
++  const up = LogicalKeyboardKey.arrowUp;
++  const down = LogicalKeyboardKey.arrowDown;
++
++  for (final style in LibraryStyle.values) {
++    testWidgets('sideways keys stay in their row (${style.name})', (
++      tester,
++    ) async {
++      await prefs.set(UserPreferences.libraryStyle, style);
++      await _pumpLibrary(
++        tester,
++        ThemeRegistry.builtInIds.first,
++        const LibraryBrowseScreen(libraryId: 'lib-1'),
++      );
++      tester
++          .widgetList<MediaCard>(find.byType(MediaCard))
++          .firstWhere((card) => card.title == 'Movie 0')
++          .focusNode!
++          .requestFocus();
++      await tester.pump(const Duration(milliseconds: 400));
++
++      final row = await press(tester, down);
++      expect(row, greaterThan(1));
++      expect(await press(tester, up), 0);
++
++      // Right, Down, Left went back to the card Right had left.
++      expect(await press(tester, right), 1);
++      expect(await press(tester, down), row + 1);
++      expect(await press(tester, left), row);
++
++      // The same the other way round, and upwards.
++      expect(await press(tester, right), row + 1);
++      expect(await press(tester, left), row);
++      expect(await press(tester, down), 2 * row);
++      expect(await press(tester, right), 2 * row + 1);
++      expect(await press(tester, up), row + 1);
++      expect(await press(tester, left), row);
++    });
++  }
++}
+-- 
+2.54.0 (Apple Git-157)
+

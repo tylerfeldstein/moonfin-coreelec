@@ -1,0 +1,18 @@
+Moonfin shell patch 0011: end the process once the plugins are deinitialized, without shutting the Dart engine down.
+Engine shutdown sometimes aborted (SIGABRT, "GetFfiCallbackMetadata called after shutdown"), which made a normal stop
+look like a crash to systemd. Nothing after that point matters to a process that exits.
+
+--- a/src/flutter-pi.c
++++ b/src/flutter-pi.c
+@@ -1572,6 +1572,11 @@
+     // texture_push_frame in another thread.
+     plugin_registry_ensure_plugins_deinitialized(flutterpi->plugin_registry);
+ 
++    // Moonfin: the plugins have restored the display and closed CEC, and the process ends here, so leave the engine to
++    // the kernel. Its shutdown aborted now and then ("GetFfiCallbackMetadata called after shutdown").
++    fflush(NULL);
++    _exit(EXIT_SUCCESS);
++
+     flutterpi->flutter.procs.Shutdown(engine);
+     flutterpi->flutter.engine = NULL;
+     return 0;

@@ -1,0 +1,26 @@
+[Unit]
+Description=Moonfin
+# kodi.service is masked (install.sh); Moonfin takes its place in the boot.
+After=network-online.target graphical.target smp-affinity.service
+Requires=graphical.target
+Wants=network-online.target smp-affinity.service
+# Restart for ever: there is no other front end to fall back to.
+StartLimitIntervalSec=0
+
+[Service]
+RuntimeDirectory=moonfin
+RuntimeDirectoryPreserve=restart
+ExecStartPre=-/storage/moonfin/current/input/moonfin-input.sh start
+ExecStart=/storage/moonfin/current/bin/moonfin-run
+ExecStopPost=-/storage/moonfin/current/input/moonfin-input.sh stop
+# A crash with the controls up would leave Dolby Vision in graphics priority.
+ExecStopPost=-/bin/sh -c 'echo 0 > /sys/class/amdolby_vision/force_priority; echo 0 > /sys/module/aml_media/parameters/amdv_graphic_max'
+# SIGTERM restores the display mode, Dolby Vision and the mixer.
+KillMode=mixed
+TimeoutStopSec=20
+Restart=always
+RestartSec=2
+LimitNOFILE=16384
+
+[Install]
+WantedBy=kodi.target

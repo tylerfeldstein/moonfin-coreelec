@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Moonfin for CoreELEC <moonfin-coreelec@localhost>
+Date: Thu, 10 Dec 2026 15:38:16 -0500
+Subject: [PATCH 13/13] coreelec: tell the player when the controls are on
+ screen
+
+The TV maps a Dolby Vision picture by each scene's metadata and dims the
+controls with a dark scene. The player can keep them at their own brightness,
+at the price of a darker film, so it has to know when they are up.
+---
+ lib/playback/amlogic_player_backend.dart         | 13 +++++++++++++
+ lib/ui/screens/playback/video_player_screen.dart | 14 ++++++++++++++
+ test/coreelec/amlogic_player_backend_test.dart   | 12 ++++++++++++
+ test/coreelec/fake_aml_channel.dart              |  4 ++++
+ 4 files changed, 43 insertions(+)
+
+diff --git a/lib/playback/amlogic_player_backend.dart b/lib/playback/amlogic_player_backend.dart
+index 0ec0f9791..ae3bc5c01 100644
+--- a/lib/playback/amlogic_player_backend.dart
++++ b/lib/playback/amlogic_player_backend.dart
+@@ -169,6 +169,7 @@ class AmlogicPlayerBackend extends PlayerBackend
+ 
+   Map<String, String> _headers = const {};
+   Rect? _lastRect;
++  bool _uiVisible = false;
+ 
+   // Subtitles.
+   final AmlSubtitleTimeline _timeline = AmlSubtitleTimeline();
+@@ -319,6 +320,9 @@ class AmlogicPlayerBackend extends PlayerBackend
+     if (rect != null) {
+       await _guard('setVideoRect', () => _channel.setVideoRect(rect));
+     }
++    if (_uiVisible) {
++      await _guard('setUiVisible', () => _channel.setUiVisible(true));
++    }
+   }
+ 
+   /// The codec names moonfin_aml's "passthrough" option takes, from the
+@@ -550,6 +554,15 @@ class AmlogicPlayerBackend extends PlayerBackend
+     await _guard('setVideoRect', () => _channel.setVideoRect(outputRect));
+   }
+ 
++  /// Whether controls or menus are drawn over the video. Under Dolby Vision
++  /// the TV dims them with a dark scene unless the player knows they are up.
++  /// Repeats are not sent.
++  Future<void> setUiVisible(bool visible) async {
++    if (visible == _uiVisible) return;
++    _uiVisible = visible;
++    await _guard('setUiVisible', () => _channel.setUiVisible(visible));
++  }
++
+   /// Forgets the last rectangle so the next [setVideoRect] is sent even if
+   /// equal (a new surface takes over).
+   void invalidateVideoRect() => _lastRect = null;
+diff --git a/lib/ui/screens/playback/video_player_screen.dart b/lib/ui/screens/playback/video_player_screen.dart
+index 4db66ddb6..d18e96f54 100644
+--- a/lib/ui/screens/playback/video_player_screen.dart
++++ b/lib/ui/screens/playback/video_player_screen.dart
+@@ -81,6 +81,7 @@ import '../../../util/device_hinge.dart';
+ import '../../../util/focus/back_key_release.dart';
+ import '../../../util/focus/dpad_keys.dart';
+ import '../../../util/focus/gamepad/gamepad_key_synthesizer.dart';
++import '../../../playback/amlogic_player_backend.dart';
+ import '../../../util/platform_detection.dart';
+ import '../../../util/playback_time_label.dart';
+ import '../../../util/server_url.dart';
+@@ -4310,6 +4311,19 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
+     // Kids Mode turns the surface gestures off, since a small child would only
+     // set them off by accident.
+     final kidsMode = _kidsMode;
++    final amlogic = _manager.backend;
++    if (amlogic is AmlogicPlayerBackend) {
++      unawaited(
++        amlogic.setUiVisible(
++          _controlsVisible ||
++              _subtitleDelayOpen ||
++              _showNextUp ||
++              _isSkipSegmentButtonVisible ||
++              _isCinemaSkipVisible ||
++              _routeCovered,
++        ),
++      );
++    }
+     // Volume and brightness ride on the vertical swipe, which is easy to brush
+     // by accident when a phone changes hands, so it turns off on its own
+     // rather than by locking the whole OSD.
+diff --git a/test/coreelec/amlogic_player_backend_test.dart b/test/coreelec/amlogic_player_backend_test.dart
+index 533c64c72..62c573e04 100644
+--- a/test/coreelec/amlogic_player_backend_test.dart
++++ b/test/coreelec/amlogic_player_backend_test.dart
+@@ -161,6 +161,18 @@ void main() {
+       expect(channel.lastArgs('setVideoRect'), {'x': 2880, 'y': 1620, 'w': 960, 'h': 540});
+     });
+ 
++    test('the controls on screen are told once, and again after an open', () async {
++      await make();
++      await backend.setUiVisible(false);
++      expect(channel.calls, isEmpty);
++      await backend.setUiVisible(true);
++      await backend.setUiVisible(true);
++      await backend.play(const <String, dynamic>{'url': _url});
++      await backend.setUiVisible(false);
++      expect(channel.methods, ['setUiVisible', 'open', 'setUiVisible', 'setUiVisible']);
++      expect(channel.lastArgs('setUiVisible'), {'visible': 0});
++    });
++
+     test('an empty URL does nothing', () async {
+       await make();
+       await backend.play(const <String, dynamic>{'url': ''});
+diff --git a/test/coreelec/fake_aml_channel.dart b/test/coreelec/fake_aml_channel.dart
+index 3f5afe7c7..da0b10eaa 100644
+--- a/test/coreelec/fake_aml_channel.dart
++++ b/test/coreelec/fake_aml_channel.dart
+@@ -86,6 +86,10 @@ class FakeAmlChannel implements AmlPlayerChannel {
+   @override
+   Future<void> setAudioDelay(int ms) => _record('setAudioDelay', {'ms': ms});
+ 
++  @override
++  Future<void> setUiVisible(bool visible) =>
++      _record('setUiVisible', {'visible': visible ? 1 : 0});
++
+   @override
+   Future<Map<String, Object?>> getState() async => const {};
+ 

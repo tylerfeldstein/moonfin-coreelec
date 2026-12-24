@@ -1,0 +1,51 @@
+# What each key of the UR02 remote
+# must become after the shell's key map (shell/keymap/keymap.conf), and what it means to Moonfin 3.1.1
+# (lib/util/focus/dpad_keys.dart, lib/playback/player_key_bindings.dart, video_player_screen.dart TV path).
+# Read by test_input_cec.c. Columns (tab-separated):
+#   source  key  outcome  logical-or-cec-action  moonfin
+# source: BT (device "UR02 Keyboard") or IR (device "meson-ir"). outcome: key (reaches the app with that logical
+# key id) or cec (dropped; the CEC action runs instead).
+BT	KEY_UP	key	0x100000304	arrowUp: focus up (player: show controls)
+BT	KEY_DOWN	key	0x100000301	arrowDown: focus down
+BT	KEY_LEFT	key	0x100000302	arrowLeft: focus left (player: seek back, grows while held)
+BT	KEY_RIGHT	key	0x100000303	arrowRight: focus right (player: seek forward, grows while held)
+BT	KEY_SELECT	key	0x10000050c	select: OK (_selectKeys; player showControlsOrPlayPause)
+BT	KEY_ENTER	key	0x10000000d	enter: OK
+BT	KEY_BACK	key	0x100000c01	browserBack: Back (_backKeys)
+BT	KEY_HOMEPAGE	key	0x100000c04	browserHome: no binding in Moonfin 3.1.1 (app track to bind Home)
+BT	KEY_MENU	key	0x100000505	contextMenu: context menu (_contextMenuKeys)
+BT	KEY_BACKSPACE	key	0x100000008	backspace: Back (_backKeys), delete in text fields
+BT	KEY_PLAYPAUSE	key	0x100000a05	mediaPlayPause: toggle play/pause (framework alone would say mediaPlay = resume only)
+BT	KEY_PREVIOUSSONG	key	0x100000a09	mediaTrackPrevious: previous item; page back in lists
+BT	KEY_NEXTSONG	key	0x100000a08	mediaTrackNext: next item; page forward in lists
+BT	KEY_PAGEUP	key	0x100000308	pageUp: page back
+BT	KEY_PAGEDOWN	key	0x100000307	pageDown: page forward
+BT	KEY_RED	key	0x100000d0c	colorF0Red: no binding in Moonfin 3.1.1
+BT	KEY_GREEN	key	0x100000d0d	colorF1Green: no binding in Moonfin 3.1.1
+BT	KEY_VOLUMEUP	cec	volume_up	Receiver volume over CEC; Moonfin never sees it
+BT	KEY_VOLUMEDOWN	cec	volume_down	Receiver volume over CEC
+BT	KEY_MUTE	cec	toggle_mute	Receiver mute over CEC
+BT	KEY_SEARCH	key	0x100000c06	browserSearch: no binding in Moonfin 3.1.1 (app track to bind Search)
+BT	KEY_POWER	cec	sleep	TV in standby, box asleep
+IR	KEY_UP	key	0x100000304	arrowUp
+IR	KEY_DOWN	key	0x100000301	arrowDown
+IR	KEY_LEFT	key	0x100000302	arrowLeft
+IR	KEY_RIGHT	key	0x100000303	arrowRight
+IR	KEY_ENTER	key	0x10000000d	enter: OK
+IR	KEY_BACK	key	0x100000c01	browserBack: Back
+IR	KEY_HOME	key	0x100000c04	browserHome: same as the Bluetooth Home (framework alone would say home = first item)
+IR	KEY_MENU	key	0x100000505	contextMenu
+IR	KEY_POWER	cec	sleep	TV in standby, box asleep
+IR	KEY_INFO	key	0x100000d25	info: no binding in Moonfin 3.1.1 (Kodi: details of the focused title)
+IR	KEY_MUTE	cec	toggle_mute	Receiver mute over CEC
+IR	KEY_BACKSPACE	key	0x100000008	backspace: Back
+IR	KEY_VOLUMEUP	cec	volume_up	Receiver volume over CEC
+IR	KEY_VOLUMEDOWN	cec	volume_down	Receiver volume over CEC
+IR	KEY_PAGEUP	key	0x100000308	pageUp
+IR	KEY_PAGEDOWN	key	0x100000307	pageDown
+IR	KEY_RED	key	0x100000d0c	colorF0Red
+IR	KEY_SEARCH	key	0x100000c06	browserSearch
+IR	KEY_PREVIOUSSONG	key	0x100000a09	mediaTrackPrevious
+IR	KEY_NEXTSONG	key	0x100000a08	mediaTrackNext
+IR	KEY_PLAYPAUSE	key	0x100000a05	mediaPlayPause
+IR	KEY_GREEN	key	0x100000d0d	colorF1Green

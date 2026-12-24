@@ -1,0 +1,242 @@
+From 0c02856500e1c854982ac0c7434ba12b74b185a2 Mon Sep 17 00:00:00 2001
+From: Moonfin for CoreELEC <moonfin-coreelec@localhost>
+Date: Mon, 21 Dec 2026 19:45:40 -0500
+Subject: [PATCH 15/15] coreelec: the remote's Home button goes home from
+ anywhere
+
+---
+ lib/app.dart                         |  5 ++
+ lib/ui/navigation/go_home.dart       | 49 +++++++++++++++
+ lib/ui/screens/home/home_screen.dart | 19 ++++++
+ test/coreelec/home_button_test.dart  | 89 ++++++++++++++++++++++++++++
+ 4 files changed, 162 insertions(+)
+ create mode 100644 lib/ui/navigation/go_home.dart
+ create mode 100644 test/coreelec/home_button_test.dart
+
+diff --git a/lib/app.dart b/lib/app.dart
+index d1c7987..2df2535 100644
+--- a/lib/app.dart
++++ b/lib/app.dart
+@@ -45,6 +45,7 @@ import 'ui/navigation/back_chain.dart';
+ import 'ui/navigation/deferred_route_pop.dart';
+ import 'ui/navigation/deep_link_navigator.dart';
+ import 'ui/navigation/destinations.dart';
++import 'ui/navigation/go_home.dart';
+ import 'ui/navigation/home_refresh_bus.dart';
+ import 'ui/theme/app_theme.dart';
+ import 'ui/theme/app_theme_controller.dart';
+@@ -946,6 +947,10 @@ class _GlobalShortcutScopeState extends State<_GlobalShortcutScope>
+     }
+ 
+     final key = event.logicalKey;
++    if (PlatformDetection.isCoreElec &&
++        key == LogicalKeyboardKey.browserHome) {
++      return TimesUpGate.isShowing() || goHomeFromAnywhere(appRouter);
++    }
+     if ((key == LogicalKeyboardKey.guide || key.isRecordingsKey) &&
+         _canTakeLiveTvShortcut()) {
+       unawaited(_openLiveTvShortcut(key));
+diff --git a/lib/ui/navigation/go_home.dart b/lib/ui/navigation/go_home.dart
+new file mode 100644
+index 0000000..2111e03
+--- /dev/null
++++ b/lib/ui/navigation/go_home.dart
+@@ -0,0 +1,49 @@
++import 'dart:async';
++
++import 'package:custom_tv_text_field/custom_tv_text_field.dart';
++import 'package:flutter/widgets.dart';
++import 'package:go_router/go_router.dart';
++
++import '../widgets/overlay_sheet.dart';
++import 'destinations.dart';
++import 'home_refresh_bus.dart';
++
++/// Fires when Home is pressed on the home screen itself, which then goes back
++/// to its top.
++final homeTopRequests = ValueNotifier<int>(0);
++
++/// The remote's Home button: the home screen, from anywhere. Whatever is open
++/// over the page closes first, as going to a route the router is already on
++/// leaves dialogs and panels standing. A player stops as its screen goes away.
++///
++/// False where nobody is signed in or setup isn't done, as there is no home to
++/// go to yet.
++bool goHomeFromAnywhere(GoRouter router) {
++  final matches = router.routerDelegate.currentConfiguration.matches;
++  // The router's uri stays on the page a player or library was pushed over.
++  final path = matches.isEmpty ? '' : matches.last.matchedLocation;
++  if (path.isEmpty ||
++      Destinations.isSignedOutRoute(path) ||
++      path == Destinations.setup ||
++      path == Destinations.embyConnect ||
++      path == Destinations.plexSignIn) {
++    return false;
++  }
++
++  CustomTVTextField.closeTopKeyboard();
++  unawaited(OverlaySheetController.closeAllSheets());
++  var closedSomething = false;
++  router.routerDelegate.navigatorKey.currentState?.popUntil((route) {
++    if (route.settings is Page || route.isFirst) return true;
++    closedSomething = true;
++    return false;
++  });
++
++  if (path != Destinations.home) {
++    homeRefreshBus.requestAfterNavigation();
++    router.go(Destinations.home);
++  } else if (!closedSomething) {
++    homeTopRequests.value++;
++  }
++  return true;
++}
+diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
+index e55ff35..dee2142 100644
+--- a/lib/ui/screens/home/home_screen.dart
++++ b/lib/ui/screens/home/home_screen.dart
+@@ -71,6 +71,7 @@ import '../../../util/trace.dart';
+ import '../../../util/wheel_scroll_controller.dart';
+ import '../../navigation/app_router.dart';
+ import '../../navigation/destinations.dart';
++import '../../navigation/go_home.dart';
+ import '../../../data/models/media_bar_state.dart';
+ import '../../../data/viewmodels/media_bar_view_model.dart';
+ import '../../widgets/grid_button_card.dart';
+@@ -1376,6 +1377,7 @@ class HomeRowListState extends State<HomeRowList>
+       windowManager.addListener(this);
+     }
+     appRouter.routerDelegate.addListener(_onRouteChanged);
++    homeTopRequests.addListener(_goToTop);
+     _lastObservedPath = appRouter.routerDelegate.currentConfiguration.uri.path;
+     FocusManager.instance.addListener(_onGlobalFocusChanged);
+     SettingsPanel.isOpenNotifier.addListener(_onSettingsPanelOpenChanged);
+@@ -1611,6 +1613,7 @@ class HomeRowListState extends State<HomeRowList>
+     _rowPrefetchDebounce?.cancel();
+     _v2Expansion.dispose();
+     _audioArbiter.unregister(this);
++    homeTopRequests.removeListener(_goToTop);
+     appRouter.routerDelegate.removeListener(_onRouteChanged);
+     _resizeCheckDebounce?.cancel();
+     WidgetsBinding.instance.removeObserver(this);
+@@ -3859,6 +3862,22 @@ class HomeRowListState extends State<HomeRowList>
+     }
+   }
+ 
++  /// Home pressed on Home: back to where the page opens, the media bar or else
++  /// the first row.
++  void _goToTop() {
++    if (widget.hostRoute != Destinations.home || !_mayRestoreHomeFocus()) {
++      return;
++    }
++    if (_scrollController.hasClients && _scrollController.offset > 0) {
++      _scrollController.jumpTo(0);
++    }
++    if (_isMediaBarIncluded()) {
++      _requestMediaBarFocus(force: true);
++    } else {
++      _focusFirstAvailableHomeTarget();
++    }
++  }
++
+   bool _requestRowFocusFromMemory(int rowIndex, {int? preferredIndex}) {
+     if (!_mayRestoreHomeFocus()) return false;
+     final state = _rowStateOf(rowIndex);
+diff --git a/test/coreelec/home_button_test.dart b/test/coreelec/home_button_test.dart
+new file mode 100644
+index 0000000..9911f38
+--- /dev/null
++++ b/test/coreelec/home_button_test.dart
+@@ -0,0 +1,89 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:go_router/go_router.dart';
++import 'package:moonfin/ui/navigation/destinations.dart';
++import 'package:moonfin/ui/navigation/go_home.dart';
++
++void main() {
++  late GoRouter router;
++
++  Future<void> pump(WidgetTester tester, String at) async {
++    router = GoRouter(
++      initialLocation: at,
++      routes: [
++        for (final path in [
++          Destinations.home,
++          Destinations.login,
++          Destinations.setup,
++          Destinations.search,
++          Destinations.libraryBrowse,
++          Destinations.videoPlayer,
++        ])
++          GoRoute(path: path, builder: (_, _) => Scaffold(body: Text(path))),
++      ],
++    );
++    addTearDown(router.dispose);
++    await tester.pumpWidget(MaterialApp.router(routerConfig: router));
++    await tester.pumpAndSettle();
++  }
++
++  BuildContext top() => router.routerDelegate.navigatorKey.currentContext!;
++
++  void openDialog() => showDialog<void>(
++    context: top(),
++    builder: (_) => const AlertDialog(title: Text('dialog')),
++  );
++
++  Future<void> expectHome(WidgetTester tester) async {
++    expect(goHomeFromAnywhere(router), isTrue);
++    await tester.pumpAndSettle();
++    expect(find.text(Destinations.home), findsOneWidget);
++    expect(find.text('dialog'), findsNothing);
++    expect(router.canPop(), isFalse);
++  }
++
++  testWidgets('from pages pushed over each other', (tester) async {
++    await pump(tester, Destinations.home);
++    router.push('/library/movies');
++    await tester.pumpAndSettle();
++    router.push(Destinations.search);
++    await tester.pumpAndSettle();
++    await expectHome(tester);
++  });
++
++  testWidgets('from a dialog over the player', (tester) async {
++    await pump(tester, Destinations.home);
++    router.push(Destinations.videoPlayer);
++    await tester.pumpAndSettle();
++    openDialog();
++    await tester.pumpAndSettle();
++    await expectHome(tester);
++  });
++
++  testWidgets('from a page with nothing under it', (tester) async {
++    await pump(tester, Destinations.search);
++    await expectHome(tester);
++  });
++
++  testWidgets('on Home it closes a dialog, and next goes to the top', (
++    tester,
++  ) async {
++    await pump(tester, Destinations.home);
++    openDialog();
++    await tester.pumpAndSettle();
++    final before = homeTopRequests.value;
++    await expectHome(tester);
++    expect(homeTopRequests.value, before);
++    await expectHome(tester);
++    expect(homeTopRequests.value, before + 1);
++  });
++
++  for (final path in [Destinations.login, Destinations.setup]) {
++    testWidgets('does nothing on $path', (tester) async {
++      await pump(tester, path);
++      expect(goHomeFromAnywhere(router), isFalse);
++      await tester.pumpAndSettle();
++      expect(find.text(path), findsOneWidget);
++    });
++  }
++}
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,37 @@
+Moonfin for CoreELEC
+
+Copyright (C) 2026 Tyler Feldstein and contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License, version 3, as published by the
+Free Software Foundation. The text is in LICENSE.
+
+It is an unofficial project, not made or endorsed by the Moonfin, CoreELEC,
+Kodi or flutter-pi projects. Their names are used to say what this works with.
+
+
+What comes from where
+
+app/patches       Changes to Moonfin-Core, https://github.com/Moonfin-Client/Moonfin-Core
+                  GPL-3.0.
+
+shell/patches     Changes to flutter-pi, https://github.com/ardera/flutter-pi
+shell/plugin      MIT, as flutter-pi. The files carry their license in the first line.
+
+player            GPL-2.0-or-later. Some files were adapted from Kodi (Team Kodi) and
+                  from CoreELEC's version of it; each says so at the top.
+
+kernel/patches    Changes to CoreELEC's Linux kernel, common_drivers and media_modules-aml
+                  GPL-2.0, as the code they change.
+                  common_drivers-0003 is by scm2ejm.
+
+
+Downloaded by the build and not part of this repository
+
+Moonfin-Core, flutter-pi, Flutter, the engine from ardera/flutter-ci and
+CoreELEC's libraries and kernel, each under its own license. libamcodec
+(Amlogic) and libMali (Arm) are proprietary. They are copied from your own
+CoreELEC to build against, and are not part of the result.
+
+Dolby Vision, Dolby Atmos and Dolby TrueHD are trademarks of Dolby
+Laboratories. This repository contains nothing made by Dolby.

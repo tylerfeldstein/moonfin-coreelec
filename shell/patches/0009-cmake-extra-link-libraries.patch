@@ -1,0 +1,25 @@
+Moonfin shell patch 0009: FLUTTERPI_EXTRA_INCLUDE_DIRS and FLUTTERPI_EXTRA_LINK_LIBRARIES for the
+plugins compiled in with FLUTTERPI_EXTRA_PLUGIN_SOURCES (patch 0004): libcec for the CEC plugin.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9f07696..72cd668 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -301,6 +301,17 @@ if (FLUTTERPI_EXTRA_PLUGIN_SOURCES)
+   message(STATUS "Extra plugins ........... ${FLUTTERPI_EXTRA_PLUGIN_SOURCES}")
+ endif()
+ 
++# Moonfin: include directories and libraries the extra plugin sources need (shell/plugin: libcec, GLESv2).
++set(FLUTTERPI_EXTRA_INCLUDE_DIRS "" CACHE STRING "Extra include directories for the extra plugin sources")
++set(FLUTTERPI_EXTRA_LINK_LIBRARIES "" CACHE STRING "Extra libraries to link flutter-pi with")
++if (FLUTTERPI_EXTRA_INCLUDE_DIRS)
++  target_include_directories(flutterpi_module PUBLIC ${FLUTTERPI_EXTRA_INCLUDE_DIRS})
++endif()
++if (FLUTTERPI_EXTRA_LINK_LIBRARIES)
++  target_link_libraries(flutterpi_module PUBLIC ${FLUTTERPI_EXTRA_LINK_LIBRARIES})
++  message(STATUS "Extra libraries ......... ${FLUTTERPI_EXTRA_LINK_LIBRARIES}")
++endif()
++
+ # TODO: We actually don't need the compile definitions anymore, except for
+ # text input and raw keyboard plugin (because those have special treatment
+ # in flutter-pi.c)

@@ -1,0 +1,40 @@
+From 3e7d25afb3fa45935ce3c487d31556f0cea8650e Mon Sep 17 00:00:00 2001
+From: Tyler Feldstein <62386566+tylerfeldstein@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:50:48 -0500
+Subject: [PATCH] vh265: mark the first picture as dual layer when its EL is
+ found
+
+The base picture got dv_enhance_exist when the slave started to decode the
+enhancement picture. The first picture after a start or a seek is output
+before that, so the display took it for a single layer picture and showed it
+without its enhancement.
+
+Set the flag when the base decoder finds the enhancement data, which is
+before the picture is output. Leave it unset when the enhancement layer is
+bypassed, as the decoder does elsewhere.
+---
+ drivers/frame_provider/decoder/h265/vh265.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/frame_provider/decoder/h265/vh265.c b/drivers/frame_provider/decoder/h265/vh265.c
+index 5ee8879..d621693 100644
+--- a/drivers/frame_provider/decoder/h265/vh265.c
++++ b/drivers/frame_provider/decoder/h265/vh265.c
+@@ -11996,6 +11996,14 @@ force_output:
+ 				hevc->switch_dvlayer_flag = 1;
+ 				hevc->no_switch_dvlayer_count = 0;
+ 				hevc_el->start_parser_type = next_parser_type;
++				/*
++				 * The first picture is output below, before the
++				 * slave starts on its enhancement: say now that
++				 * there is one, or it is shown without.
++				 */
++				if (hevc->cur_pic &&
++					(!hevc->bypass_dvenl || dolby_meta_with_el))
++					hevc->cur_pic->dv_enhance_exist = 1;
+ 				if (hevc->cur_pic)
+ 					hevc_print(hevc, H265_DEBUG_DV,
+ 						"switch (poc %d) to el\n",
+-- 
+2.54.0 (Apple Git-157)
+

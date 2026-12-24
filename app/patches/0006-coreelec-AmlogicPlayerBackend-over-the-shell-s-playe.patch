@@ -1,0 +1,2303 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Moonfin for CoreELEC <moonfin-coreelec@localhost>
+Date: Wed, 9 Dec 2026 18:48:07 -0500
+Subject: [PATCH 06/13] coreelec: AmlogicPlayerBackend over the shell's player
+ channel
+
+Replaces the stub with the real backend, driven
+through moonfin_shell's AmlPlayerChannel (method channel
+moonfin/aml_player, event channel moonfin/aml_player/events).
+
+play() opens the same payload MediaKitPlayerBackend takes: the URL, the
+request headers, the start position (the player seeks before the first
+frame, so nativelyHandlesStartPosition is true), the container audio
+stream, autoPlay, and the passthrough codecs from the audio settings
+(auto passes all five; measured with an AV receiver).
+
+The player's events drive position (extrapolated between the 4-per-second
+events while playing), duration, buffer, playing, buffering, completion,
+the track list and errors. Events of the previous title are dropped until
+the new one reports opening. MAML_ERR_IO becomes a network playerError
+so the manager reconnects in place; recoverable errors never stop
+playback.
+
+Track ordinals from PlaybackManager map onto the player's tracks event in
+container order. External subtitle files are fetched in Dart, since the
+player reads one input. Text cues and bitmap parts of the selected track
+are kept in AmlSubtitleTimeline and timed against the position and the
+subtitle delay: the player decodes them up to 8 s ahead and again after a
+seek.
+
+The tests replay amlplay event logs recorded in the build container with
+the fake hardware layer (test/coreelec/fixtures) and check the wire format
+against the real AmlPlayerChannel with mocked channels.
+---
+ lib/playback/aml_subtitle_timeline.dart       | 300 ++++++
+ lib/playback/amlogic_player_backend.dart      | 853 ++++++++++++++++--
+ .../coreelec/amlogic_player_backend_test.dart | 695 +++++++++++++-
+ test/coreelec/fake_aml_channel.dart           | 140 +++
+ .../coreelec/fixtures/amlplay_dv_p7_fel.jsonl |  27 +
+ .../coreelec/fixtures/amlplay_text_subs.jsonl |  59 ++
+ 6 files changed, 1962 insertions(+), 112 deletions(-)
+ create mode 100644 lib/playback/aml_subtitle_timeline.dart
+ create mode 100644 test/coreelec/fake_aml_channel.dart
+ create mode 100644 test/coreelec/fixtures/amlplay_dv_p7_fel.jsonl
+ create mode 100644 test/coreelec/fixtures/amlplay_text_subs.jsonl
+
+diff --git a/lib/playback/aml_subtitle_timeline.dart b/lib/playback/aml_subtitle_timeline.dart
+new file mode 100644
+index 000000000..759c07980
+--- /dev/null
++++ b/lib/playback/aml_subtitle_timeline.dart
+@@ -0,0 +1,300 @@
++import 'dart:ui' show Rect, Size;
++
++import 'package:flutter/foundation.dart';
++
++/// One part of a bitmap subtitle (PGS, DVB, DVD) as libmoonfin_aml sent it:
++/// a flutter-pi texture holding the RGBA rectangle, and where the rectangle
++/// sits on the subtitle canvas (the stream's video size, e.g. 1920x1080).
++@immutable
++class AmlSubtitleBitmap {
++  const AmlSubtitleBitmap({
++    required this.textureId,
++    required this.rect,
++    required this.canvas,
++  });
++
++  final int textureId;
++
++  /// In canvas pixels.
++  final Rect rect;
++
++  /// Zero when the stream gave no canvas; the overlay then uses the video size.
++  final Size canvas;
++
++  @override
++  bool operator ==(Object other) =>
++      other is AmlSubtitleBitmap &&
++      other.textureId == textureId &&
++      other.rect == rect &&
++      other.canvas == canvas;
++
++  @override
++  int get hashCode => Object.hash(textureId, rect, canvas);
++
++  @override
++  String toString() => 'AmlSubtitleBitmap($textureId, $rect on $canvas)';
++}
++
++/// What the subtitle overlay shows at one moment: text lines (drawn with
++/// Moonfin's subtitle style) and bitmap parts (drawn as textures).
++@immutable
++class AmlSubtitleFrame {
++  const AmlSubtitleFrame({
++    this.lines = const <String>[],
++    this.bitmaps = const <AmlSubtitleBitmap>[],
++  });
++
++  static const AmlSubtitleFrame empty = AmlSubtitleFrame();
++
++  final List<String> lines;
++  final List<AmlSubtitleBitmap> bitmaps;
++
++  bool get isEmpty => lines.isEmpty && bitmaps.isEmpty;
++
++  @override
++  bool operator ==(Object other) =>
++      other is AmlSubtitleFrame &&
++      listEquals(other.lines, lines) &&
++      listEquals(other.bitmaps, bitmaps);
++
++  @override
++  int get hashCode => Object.hash(Object.hashAll(lines), Object.hashAll(bitmaps));
++
++  @override
++  String toString() => 'AmlSubtitleFrame(lines: $lines, bitmaps: $bitmaps)';
++}
++
++class _TextCue {
++  _TextCue(this.startMs, this.endMs, this.text);
++
++  final int startMs;
++
++  /// -1: until the next cue starts.
++  final int endMs;
++  final String text;
++}
++
++class _BitmapGroup {
++  _BitmapGroup(this.startMs, this.endMs, this.parts);
++
++  final int startMs;
++
++  /// -1: until the next group starts.
++  final int endMs;
++
++  /// Empty for a clear.
++  final List<AmlSubtitleBitmap> parts;
++}
++
++/// The cues of the selected subtitle track, timed against the player's
++/// position.
++///
++/// libmoonfin_aml decodes subtitles as the demuxer reads them, up to
++/// max_ahead_ms (8 s) before they are due, and reads them again after a seek,
++/// so cues arrive early, out of order with the picture, and sometimes twice.
++/// This keeps them until they are due and answers what shows at a position.
++class AmlSubtitleTimeline {
++  /// Cues that ended more than this before the playhead are dropped.
++  static const int keepBehindMs = 60000;
++
++  /// Upper bound on stored text cues, whatever the stream does.
++  static const int maxTextCues = 4000;
++
++  final List<_TextCue> _text = <_TextCue>[];
++  final List<_BitmapGroup> _bitmaps = <_BitmapGroup>[];
++
++  // Parts of a bitmap group still arriving (part 0..parts-1, one start).
++  int? _pendingStart;
++  int _pendingEnd = -1;
++  int _pendingCount = 0;
++  final List<AmlSubtitleBitmap> _pendingParts = <AmlSubtitleBitmap>[];
++
++  bool get isEmpty => _text.isEmpty && _bitmaps.isEmpty && _pendingStart == null;
++
++  void clear() {
++    _text.clear();
++    _bitmaps.clear();
++    _pendingStart = null;
++    _pendingParts.clear();
++  }
++
++  /// A text cue. [text] is already plain (see [plainSubtitleText]). The same
++  /// cue read twice (after a seek) is kept once.
++  void addText(int startMs, int endMs, String text) {
++    if (text.isEmpty || startMs < 0) return;
++    for (final c in _text) {
++      if (c.startMs == startMs && c.endMs == endMs && c.text == text) return;
++    }
++    final cue = _TextCue(startMs, endMs, text);
++    final at = _text.indexWhere((c) => c.startMs > startMs);
++    if (at < 0) {
++      _text.add(cue);
++    } else {
++      _text.insert(at, cue);
++    }
++    if (_text.length > maxTextCues) _text.removeAt(0);
++  }
++
++  /// Text cues from a whole file (an external subtitle loaded in Dart).
++  void addAllText(Iterable<(int, int, String)> cues) {
++    for (final (s, e, t) in cues) {
++      addText(s, e, t);
++    }
++  }
++
++  /// One subtitle_bitmap event. [nowMs] stands in for a start of -1 (the
++  /// player's "clear now" after a track switch).
++  ///
++  /// [parts] 0 is a clear at [startMs]. Otherwise the parts with one start
++  /// make one group, which replaces whatever showed before it.
++  void addBitmapPart({
++    required int startMs,
++    required int endMs,
++    required int part,
++    required int parts,
++    required AmlSubtitleBitmap? bitmap,
++    required int nowMs,
++  }) {
++    final start = startMs < 0 ? nowMs : startMs;
++    if (parts <= 0 || bitmap == null) {
++      _pendingStart = null;
++      _pendingParts.clear();
++      if (startMs < 0) {
++        _bitmaps.clear();
++        return;
++      }
++      _insertGroup(_BitmapGroup(start, endMs, const <AmlSubtitleBitmap>[]));
++      return;
++    }
++    if (part == 0 || _pendingStart != start) {
++      _pendingStart = start;
++      _pendingEnd = endMs;
++      _pendingCount = parts;
++      _pendingParts.clear();
++    }
++    _pendingParts.add(bitmap);
++    if (_pendingParts.length >= _pendingCount) {
++      _insertGroup(
++        _BitmapGroup(start, _pendingEnd, List.unmodifiable(_pendingParts)),
++      );
++      _pendingStart = null;
++      _pendingParts.clear();
++    }
++  }
++
++  void _insertGroup(_BitmapGroup g) {
++    _bitmaps.removeWhere((b) => b.startMs == g.startMs);
++    final at = _bitmaps.indexWhere((b) => b.startMs > g.startMs);
++    if (at < 0) {
++      _bitmaps.add(g);
++    } else {
++      _bitmaps.insert(at, g);
++    }
++  }
++
++  /// What shows at [positionMs] (media time, subtitle delay already applied
++  /// by the caller).
++  AmlSubtitleFrame frameAt(int positionMs) {
++    final lines = <String>[];
++    for (var i = 0; i < _text.length; i++) {
++      final c = _text[i];
++      if (c.startMs > positionMs) break;
++      var end = c.endMs;
++      if (end < 0) {
++        end = i + 1 < _text.length ? _text[i + 1].startMs : 1 << 62;
++      }
++      if (positionMs < end) lines.add(c.text);
++    }
++
++    var bitmaps = const <AmlSubtitleBitmap>[];
++    _BitmapGroup? current;
++    _BitmapGroup? next;
++    for (final g in _bitmaps) {
++      if (g.startMs <= positionMs) {
++        current = g;
++      } else {
++        next = g;
++        break;
++      }
++    }
++    if (current != null) {
++      final end = current.endMs >= 0
++          ? current.endMs
++          : (next?.startMs ?? 1 << 62);
++      if (positionMs < end) bitmaps = current.parts;
++    }
++    if (lines.isEmpty && bitmaps.isEmpty) return AmlSubtitleFrame.empty;
++    return AmlSubtitleFrame(lines: lines, bitmaps: bitmaps);
++  }
++
++  /// Drops cues that ended well before [positionMs].
++  void prune(int positionMs) {
++    final limit = positionMs - keepBehindMs;
++    // A cue with no end lasts until the next one starts; the last such cue
++    // is kept, since it may still be showing.
++    final keep = <_TextCue>[];
++    for (var i = 0; i < _text.length; i++) {
++      final c = _text[i];
++      final end = c.endMs >= 0
++          ? c.endMs
++          : (i + 1 < _text.length ? _text[i + 1].startMs : null);
++      if (end == null || end >= limit) keep.add(c);
++    }
++    if (keep.length != _text.length) {
++      _text
++        ..clear()
++        ..addAll(keep);
++    }
++    // Keep the newest group before the limit: it may still be the one showing.
++    while (_bitmaps.length > 1 && _bitmaps[1].startMs < limit) {
++      _bitmaps.removeAt(0);
++    }
++  }
++}
++
++final RegExp _markup = RegExp(r'<[^>]+>');
++final RegExp _assOverride = RegExp(r'\{[^}]*\}');
++final RegExp _assBreak = RegExp(r'\\[Nn]');
++final RegExp _assHardSpace = RegExp(r'\\h');
++
++/// The words of a subtitle_text event as Moonfin's text renderer draws them.
++///
++/// [ass] true: the player sends libavcodec's Matroska form of an ASS line,
++/// "ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text" (the text
++/// last, so it may hold commas of its own); a full "Dialogue:" line is
++/// accepted too. Override blocks are dropped and \N becomes a line break,
++/// as the server's own ASS-to-text conversion does (subtitle_cues.dart).
++///
++/// Otherwise SubRip/WebVTT/mov_text: HTML-like markup is dropped, as
++/// media_kit's text view shows mpv's plain sub-text.
++String plainSubtitleText(String text, {required bool ass}) {
++  var t = text;
++  if (ass) {
++    final dialogue = t.startsWith('Dialogue:');
++    if (dialogue) t = t.substring('Dialogue:'.length);
++    // Matroska form: 8 fields before the text; Dialogue form: 9.
++    final skip = dialogue ? 9 : 8;
++    var at = 0;
++    for (var i = 0; i < skip; i++) {
++      final comma = t.indexOf(',', at);
++      if (comma < 0) {
++        at = -1;
++        break;
++      }
++      at = comma + 1;
++    }
++    if (at < 0) return '';
++    t = t
++        .substring(at)
++        .replaceAll(_assOverride, '')
++        .replaceAll(_assBreak, '\n')
++        .replaceAll(_assHardSpace, ' ');
++  } else {
++    t = t.replaceAll('\r\n', '\n').replaceAll(_markup, '');
++  }
++  return t
++      .split('\n')
++      .map((l) => l.trim())
++      .where((l) => l.isNotEmpty)
++      .join('\n');
++}
+diff --git a/lib/playback/amlogic_player_backend.dart b/lib/playback/amlogic_player_backend.dart
+index ed5158aa8..5fb46eadc 100644
+--- a/lib/playback/amlogic_player_backend.dart
++++ b/lib/playback/amlogic_player_backend.dart
+@@ -1,21 +1,114 @@
+ import 'dart:async';
+ 
++import 'package:dio/dio.dart';
++import 'package:flutter/foundation.dart';
++import 'package:flutter/services.dart';
++import 'package:moonfin_shell/moonfin_shell.dart';
+ import 'package:playback_core/playback_core.dart';
+ 
++import '../preference/preference_constants.dart';
+ import '../preference/user_preferences.dart';
++import 'aml_subtitle_timeline.dart';
+ import 'coreelec_device_profile.dart';
++import 'subtitle_cues.dart';
++
++/// Loads an external subtitle file as text. Replaced in tests.
++typedef AmlSubtitleFetcher =
++    Future<String> Function(String url, Map<String, String> headers);
++
++/// The player's streams as its last `tracks` event listed them
++/// (moonfin_aml.h). Each list is in container order, and each entry's
++/// "index" is the demuxer stream index the set_*_track calls take.
++@immutable
++class AmlTracks {
++  const AmlTracks({
++    this.video = const [],
++    this.audio = const [],
++    this.subtitle = const [],
++    this.selectedAudio = -1,
++    this.selectedSubtitle = -1,
++  });
++
++  factory AmlTracks.fromEvent(Map<String, Object?> e) {
++    List<Map<String, Object?>> list(Object? v) => v is List
++        ? [
++            for (final t in v)
++              if (t is Map) t.cast<String, Object?>(),
++          ]
++        : const [];
++    final selected = e['selected'];
++    int sel(String key) =>
++        selected is Map && selected[key] is num
++            ? (selected[key] as num).toInt()
++            : -1;
++    return AmlTracks(
++      video: list(e['video']),
++      audio: list(e['audio']),
++      subtitle: list(e['subtitle']),
++      selectedAudio: sel('audio'),
++      selectedSubtitle: sel('subtitle'),
++    );
++  }
++
++  final List<Map<String, Object?>> video;
++  final List<Map<String, Object?>> audio;
++  final List<Map<String, Object?>> subtitle;
++  final int selectedAudio;
++  final int selectedSubtitle;
++
++  /// The demuxer index of the [ordinal]th (1-based) track in [list], the
++  /// numbering PlaybackManager hands every backend (TrackOrdinalMapper).
++  static int? indexForOrdinal(List<Map<String, Object?>> list, int ordinal) {
++    if (ordinal < 1 || ordinal > list.length) return null;
++    final index = list[ordinal - 1]['index'];
++    return index is num ? index.toInt() : null;
++  }
++
++  /// The 1-based ordinal of demuxer stream [index] in [list], or null.
++  static int? ordinalForIndex(List<Map<String, Object?>> list, int index) {
++    for (var i = 0; i < list.length; i++) {
++      final v = list[i]['index'];
++      if (v is num && v.toInt() == index) return i + 1;
++    }
++    return null;
++  }
++}
+ 
+ /// Plays through libmoonfin_aml, the Amlogic player inside the flutter-pi
+ /// shell on CoreELEC. Registered by
+ /// registerPlaybackModule() when PlatformDetection.isCoreElec is true, as the
+ /// only backend on that platform.
+ ///
+-/// This is the part 1 stub: it registers, answers the device profile, and
+-/// reports an idle player. A later patch replaces the playback members with
+-/// the platform channel and keeps the class name, the
+-/// constructor and getDeviceProfile.
+-class AmlogicPlayerBackend extends PlayerBackend {
+-  AmlogicPlayerBackend(this._prefs);
++/// Every PlayerBackend member maps onto the shell's channels,
++/// through moonfin_shell's [AmlPlayerChannel]:
++///
++/// - play: `open` with the stream URL, the request headers, the start
++///   position and the options moonfin_aml.h lists (audio stream, autoplay,
++///   passthrough codecs). The player seeks to the start itself, so
++///   [nativelyHandlesStartPosition] is true.
++/// - the transport (resume, pause, seekTo, stop, speed, audio delay) one call
++///   each; results arrive as events.
++/// - tracks: PlaybackManager numbers tracks 1..N per type in container order
++///   (TrackOrdinalMapper). The player's `tracks` event lists them in the same
++///   order, so ordinal N is entry N-1 of that list, whose "index" goes to
++///   setAudioTrack / setSubtitleTrack.
++/// - the event stream drives position, duration, buffer, playing,
++///   buffering, completion, errors and the track list.
++/// - subtitles: the player decodes the selected embedded track and sends text
++///   cues and bitmap textures; external text files are loaded here. Both are
++///   timed in Dart against the position ([subtitleFrame]) and drawn by the
++///   player screen with Moonfin's subtitle style.
++/// - the video sits on its own plane under the UI; [setVideoRect] places it
++///   (AmlVideoSurface calls it).
++class AmlogicPlayerBackend extends PlayerBackend with SubtitleDelayState {
++  AmlogicPlayerBackend(
++    this._prefs, {
++    AmlPlayerChannel? channel,
++    AmlSubtitleFetcher? fetchSubtitle,
++    Stopwatch? clock,
++  }) : _channel = channel ?? AmlPlayerChannel(),
++       _fetchSubtitle = fetchSubtitle ?? _dioFetch,
++       _clock = clock ?? (Stopwatch()..start());
+ 
+   /// The method channel the shell plugin answers.
+   static const String methodChannelName = 'moonfin/aml_player';
+@@ -23,21 +116,93 @@ class AmlogicPlayerBackend extends PlayerBackend {
+   /// The event channel carrying the player's JSON events unchanged.
+   static const String eventChannelName = 'moonfin/aml_player/events';
+ 
++  /// How often the subtitle overlay is re-timed while something could show.
++  static const Duration subtitleTick = Duration(milliseconds: 40);
++
++  /// Position events come at least 4 per second; between them the position
++  /// is extrapolated, never by more than this.
++  static const int _maxExtrapolationMs = 1000;
++
+   final UserPreferences _prefs;
++  final AmlPlayerChannel _channel;
++  final AmlSubtitleFetcher _fetchSubtitle;
++  final Stopwatch _clock;
+ 
+-  final StreamController<Duration> _position =
++  final StreamController<Duration> _positionCtl =
+       StreamController<Duration>.broadcast();
+-  final StreamController<Duration> _duration =
++  final StreamController<Duration> _durationCtl =
+       StreamController<Duration>.broadcast();
+-  final StreamController<Duration> _buffer =
++  final StreamController<Duration> _bufferCtl =
+       StreamController<Duration>.broadcast();
+-  final StreamController<bool> _playing = StreamController<bool>.broadcast();
+-  final StreamController<bool> _buffering = StreamController<bool>.broadcast();
+-  final StreamController<bool> _completed = StreamController<bool>.broadcast();
+-  final StreamController<Map<String, dynamic>> _errors =
++  final StreamController<bool> _playingCtl = StreamController<bool>.broadcast();
++  final StreamController<bool> _bufferingCtl =
++      StreamController<bool>.broadcast();
++  final StreamController<bool> _completedCtl =
++      StreamController<bool>.broadcast();
++  final StreamController<Map<String, dynamic>> _errorCtl =
+       StreamController<Map<String, dynamic>>.broadcast();
++  final StreamController<void> _tracksChangedCtl =
++      StreamController<void>.broadcast();
++
++  StreamSubscription<Map<String, Object?>>? _eventSub;
++
++  /// The player's last state: idle (nothing opened), opening, buffering,
++  /// playing, paused, ended or error.
++  String _state = 'idle';
++  bool _playIntent = false;
+ 
++  // Events of the title before the last open (its "ended stopped", late
++  // positions) are dropped until the new title reports "opening".
++  bool _awaitingOpen = false;
++
++  int _positionMs = 0;
++  int _positionStampMs = 0;
++  Duration _duration = Duration.zero;
++  Duration _buffer = Duration.zero;
+   double _speed = 1;
++  bool _disposed = false;
++
++  AmlTracks? _tracks;
++  Completer<void> _tracksReady = Completer<void>();
++
++  Map<String, String> _headers = const {};
++  Rect? _lastRect;
++
++  // Subtitles.
++  final AmlSubtitleTimeline _timeline = AmlSubtitleTimeline();
++
++  /// Demuxer index of the embedded subtitle stream the player decodes, -1
++  /// for none.
++  int _subtitleStream = -1;
++
++  /// 1-based ordinal PlaybackManager selected, for activeSubtitleTrackIndex.
++  int? _subtitleOrdinal;
++  String? _externalSubtitleUrl;
++  int _externalLoadGeneration = 0;
++  final List<String> _externalSubtitleUrls = <String>[];
++  Timer? _subtitleTimer;
++
++  /// What the subtitle overlay draws now. Empty while subtitles are off.
++  final ValueNotifier<AmlSubtitleFrame> subtitleFrame = ValueNotifier(
++    AmlSubtitleFrame.empty,
++  );
++
++  /// Bumped by [configureSubtitleStyle], so the overlay re-reads the style.
++  final ValueNotifier<int> subtitleStyleRevision = ValueNotifier(0);
++
++  /// The player's `video` record (codec, size, Dolby Vision profile, FEL,
++  /// HDR type), or null before the first one of a title.
++  final ValueNotifier<Map<String, Object?>?> videoInfo = ValueNotifier(null);
++
++  /// The player's merged `output` record (display mode, dv_inst_status,
++  /// audio format, frame counters), or null.
++  final ValueNotifier<Map<String, Object?>?> outputInfo = ValueNotifier(null);
++
++  /// The current track list, or null before the first `tracks` event.
++  AmlTracks? get tracks => _tracks;
++
++  /// The player's own state name (moonfin_aml.h) or "idle".
++  String get playerState => _state;
+ 
+   @override
+   Map<String, dynamic> getDeviceProfile({
+@@ -50,113 +215,631 @@ class AmlogicPlayerBackend extends PlayerBackend {
+     );
+   }
+ 
++  // ---------------------------------------------------------------- open
++
+   @override
+   Future<void> play(
+     dynamic mediaItem, {
+     Duration startPosition = Duration.zero,
+   }) async {
+-    // Reported on the error stream the way a real open failure will be, so
+-    // the player screen shows its error rather than hanging on a spinner.
+-    _errors.add(const <String, dynamic>{
+-      'code': 'not_implemented',
+-      'message': 'AmlogicPlayerBackend playback is in the next patch',
++    final payload = mediaItem is Map ? mediaItem : const <String, dynamic>{};
++    final url = mediaItem is String
++        ? mediaItem
++        : payload['url']?.toString() ?? '';
++    if (url.isEmpty) return;
++    updateSubtitleDelaySession(payload['subtitleDelaySessionId'] as int?);
++
++    final headers = <String, String>{};
++    final rawHeaders = payload['headers'];
++    if (rawHeaders is Map) {
++      rawHeaders.forEach((k, v) {
++        if (k != null && v != null) headers['$k'] = '$v';
++      });
++    }
++    _headers = headers;
++
++    final autoPlay = payload['autoPlay'] != false;
++    final audioIndex = payload['audioStreamIndex'];
++    final options = <String, Object?>{
++      if (audioIndex is int && audioIndex >= 0) 'audio': audioIndex,
++      // Subtitles are chosen after the tracks are known, by
++      // PlaybackManager through setSubtitleTrack.
++      'subtitle': -1,
++      'autoplay': autoPlay,
++      'passthrough': passthroughCodecs(_prefs),
++    };
++
++    _resetForOpen();
++    _playIntent = autoPlay;
++    _ensureEvents();
++    _awaitingOpen = true;
++    final startMs = startPosition.inMilliseconds < 0
++        ? 0
++        : startPosition.inMilliseconds;
++    _setPosition(startMs);
++    try {
++      await _channel.open(
++        url,
++        headers: headers.isEmpty ? null : headers,
++        startMs: startMs,
++        options: options,
++      );
++    } catch (e) {
++      _awaitingOpen = false;
++      _setState('error');
++      _errorCtl.add(<String, dynamic>{
++        'event': 'error',
++        'message': _describe(e),
++        'recoverable': false,
++        'source': 'open',
++      });
++      rethrow;
++    }
++    // The player keeps the last rectangle, but a player the shell created
++    // anew (after dispose) has none; the surface only sends on a change.
++    final rect = _lastRect;
++    if (rect != null) {
++      await _guard('setVideoRect', () => _channel.setVideoRect(rect));
++    }
++  }
++
++  /// The codec names moonfin_aml's "passthrough" option takes, from the
++  /// passthrough settings. Auto means every format the box passes: the
++  /// player decodes those the display or receiver does not list, so the
++  /// device profile can declare them all to the server.
++  @visibleForTesting
++  static List<String> passthroughCodecs(UserPreferences prefs) {
++    if (prefs.get(UserPreferences.downmixToStereo)) return const [];
++    switch (prefs.get(UserPreferences.audioPassthroughMode)) {
++      case AudioPassthroughMode.disabled:
++        return const [];
++      case AudioPassthroughMode.auto:
++        return const ['ac3', 'eac3', 'dts', 'dtshd', 'truehd'];
++      case AudioPassthroughMode.manual:
++        return [
++          if (prefs.get(UserPreferences.ac3PassthroughEnabled)) 'ac3',
++          if (prefs.get(UserPreferences.eac3PassthroughEnabled)) 'eac3',
++          if (prefs.get(UserPreferences.dtsCorePassthroughEnabled)) 'dts',
++          if (prefs.get(UserPreferences.dtsHdPassthroughEnabled)) 'dtshd',
++          if (prefs.get(UserPreferences.trueHdPassthroughEnabled)) 'truehd',
++        ];
++    }
++  }
++
++  void _resetForOpen() {
++    _tracks = null;
++    if (_tracksReady.isCompleted) _tracksReady = Completer<void>();
++    _duration = Duration.zero;
++    _buffer = Duration.zero;
++    _speed = 1;
++    videoInfo.value = null;
++    outputInfo.value = null;
++    _externalSubtitleUrls.clear();
++    _clearSubtitles(stream: -1);
++    _subtitleOrdinal = null;
++    _completedCtl.add(false);
++  }
++
++  // ---------------------------------------------------------------- events
++
++  void _ensureEvents() {
++    _eventSub ??= _channel.events.listen(
++      handleEvent,
++      onError: (Object e) => _errorCtl.add(<String, dynamic>{
++        'event': 'error',
++        'message': _describe(e),
++        'recoverable': false,
++        'source': 'events',
++      }),
++    );
++  }
++
++  /// One decoded player event (public for the tests that replay recorded
++  /// amlplay logs).
++  @visibleForTesting
++  void handleEvent(Map<String, Object?> e) {
++    if (_disposed) return;
++    final type = e['type'];
++    if (_awaitingOpen) {
++      if (type == 'state' && e['state'] == 'opening') {
++        _awaitingOpen = false;
++      } else {
++        return;
++      }
++    }
++    switch (type) {
++      case 'state':
++        _onState(e);
++      case 'position':
++        final ms = _int(e['ms']);
++        if (ms != null) _setPosition(ms);
++        final buffered = _int(e['buffered_ms']);
++        if (buffered != null && buffered >= 0) {
++          _buffer = Duration(milliseconds: buffered);
++          _bufferCtl.add(_buffer);
++        }
++        _retimeSubtitles();
++      case 'duration':
++        final ms = _int(e['ms']) ?? -1;
++        _duration = ms > 0 ? Duration(milliseconds: ms) : Duration.zero;
++        _durationCtl.add(_duration);
++      case 'tracks':
++        _tracks = AmlTracks.fromEvent(e);
++        if (!_tracksReady.isCompleted) _tracksReady.complete();
++        _tracksChangedCtl.add(null);
++      case 'video':
++        videoInfo.value = Map<String, Object?>.unmodifiable(e);
++      case 'output':
++        outputInfo.value = Map<String, Object?>.unmodifiable(<String, Object?>{
++          ...?outputInfo.value,
++          ...e,
++        });
++      case 'subtitle_text':
++        _onSubtitleText(e);
++      case 'subtitle_bitmap':
++        _onSubtitleBitmap(e);
++      case 'error':
++        _onError(e);
++    }
++  }
++
++  void _onState(Map<String, Object?> e) {
++    final state = e['state']?.toString() ?? '';
++    final wasPlaying = isPlaying;
++    final wasBuffering = isBuffering;
++    // Freeze the extrapolated position where the clock stood.
++    _positionMs = _estimatedMs();
++    _positionStampMs = _clock.elapsedMilliseconds;
++    _state = state;
++    switch (state) {
++      case 'playing':
++        _playIntent = true;
++      case 'paused':
++        _playIntent = false;
++      case 'ended':
++        _playIntent = false;
++        if (e['reason'] == 'eof') _completedCtl.add(true);
++      case 'error':
++        _playIntent = false;
++    }
++    if (isPlaying != wasPlaying) _playingCtl.add(isPlaying);
++    if (isBuffering != wasBuffering) _bufferingCtl.add(isBuffering);
++    _retimeSubtitles();
++  }
++
++  void _setState(String state) =>
++      _onState(<String, Object?>{'type': 'state', 'state': state});
++
++  void _onError(Map<String, Object?> e) {
++    final message = e['message']?.toString() ?? 'Playback error';
++    final recoverable = e['recoverable'] == true;
++    final code = _int(e['code']);
++    final name = e['name']?.toString();
++    if (recoverable) {
++      // A bad track index, a subtitle codec the player cannot decode or a
++      // speed it cannot play: the title keeps playing. Subtitle ones go to
++      // the playback log; the manager ignores the rest.
++      _errorCtl.add(<String, dynamic>{
++        'event': message.contains('subtitle') ? 'subtitleError' : 'warning',
++        'message': message,
++        'code': name ?? code,
++        'recoverable': true,
++      });
++      return;
++    }
++    // MAML_ERR_IO: the stream could not be read (network, server). Reported
++    // first as a network playerError so the manager reconnects in place
++    // where it can; the generic error after it is absorbed by that.
++    if (code == -3) {
++      _errorCtl.add(<String, dynamic>{
++        'event': 'playerError',
++        'kind': 'network',
++        'message': message,
++        'recoverable': true,
++      });
++    }
++    _errorCtl.add(<String, dynamic>{
++      'event': 'error',
++      'message': message,
++      'code': name ?? code,
+       'recoverable': false,
+     });
+-    throw UnimplementedError('AmlogicPlayerBackend.play is in the next patch');
+   }
+ 
++  // ---------------------------------------------------------------- transport
++
+   @override
+-  Future<void> resume() async {}
++  Future<void> resume() async {
++    _playIntent = true;
++    await _guard('play', _channel.play);
++  }
+ 
+   @override
+-  Future<void> pause() async {}
++  Future<void> pause() async {
++    _playIntent = false;
++    await _guard('pause', _channel.pause);
++  }
+ 
+   @override
+-  Future<void> stop() async {}
++  Future<void> stop() async {
++    _playIntent = false;
++    _awaitingOpen = false;
++    await _guard('stop', _channel.stop);
++    final wasPlaying = isPlaying;
++    final wasBuffering = isBuffering;
++    _state = 'idle';
++    if (wasPlaying) _playingCtl.add(false);
++    if (wasBuffering) _bufferingCtl.add(false);
++    _clearSubtitles(stream: -1);
++  }
+ 
+   @override
+-  Future<void> seekTo(Duration position) async {}
++  Future<void> seekTo(Duration position) async {
++    final ms = position.inMilliseconds < 0 ? 0 : position.inMilliseconds;
++    // The player answers with a position event once it lands; until then
++    // the target stands in, as the seek bar expects.
++    _setPosition(ms);
++    _retimeSubtitles();
++    await _guard('seek', () => _channel.seek(ms));
++  }
+ 
+   @override
+-  Duration get position => Duration.zero;
++  Future<void> setPlaybackSpeed(double speed) async {
++    if (!(speed > 0)) return;
++    _positionMs = _estimatedMs();
++    _positionStampMs = _clock.elapsedMilliseconds;
++    _speed = speed;
++    await _guard('setSpeed', () => _channel.setSpeed(speed));
++  }
+ 
++  /// Positive [seconds]: audio later. The player takes -10 to 10 s.
+   @override
+-  Duration get duration => Duration.zero;
++  Future<void> setAudioDelay(double seconds) async {
++    final ms = (seconds * 1000).round().clamp(-10000, 10000);
++    await _guard('setAudioDelay', () => _channel.setAudioDelay(ms));
++  }
+ 
++  /// Audio goes out as a bitstream or as PCM at a fixed level; volume is the
++  /// the receiver's, through HDMI-CEC in the shell.
+   @override
+-  Duration get buffer => Duration.zero;
++  Future<void> setVolume(double volume) async {}
++
++  /// Places the video plane, in output pixels (ShellOutput.toOutputPixels).
++  /// Repeats of the same rectangle are not sent.
++  Future<void> setVideoRect(Rect outputRect) async {
++    if (outputRect == _lastRect) return;
++    _lastRect = outputRect;
++    await _guard('setVideoRect', () => _channel.setVideoRect(outputRect));
++  }
++
++  /// Forgets the last rectangle so the next [setVideoRect] is sent even if
++  /// equal (a new surface takes over).
++  void invalidateVideoRect() => _lastRect = null;
++
++  @override
++  Duration get position => Duration(milliseconds: _estimatedMs());
++
++  @override
++  Duration get duration => _duration;
++
++  @override
++  Duration get buffer => _buffer;
+ 
+   @override
+-  bool get isPlaying => false;
++  bool get isPlaying => _state == 'playing';
+ 
+   @override
+-  bool get isBuffering => false;
++  bool get isBuffering => _state == 'opening' || _state == 'buffering';
++
++  @override
++  bool? get playWhenReady => _playIntent;
+ 
+   @override
+   double get playbackSpeed => _speed;
+ 
+   @override
+-  Stream<Duration> get positionStream => _position.stream;
++  Stream<Duration> get positionStream => _positionCtl.stream;
+ 
+   @override
+-  Stream<Duration> get durationStream => _duration.stream;
++  Stream<Duration> get durationStream => _durationCtl.stream;
+ 
+   @override
+-  Stream<Duration> get bufferStream => _buffer.stream;
++  Stream<Duration> get bufferStream => _bufferCtl.stream;
+ 
+   @override
+-  Stream<bool> get playingStream => _playing.stream;
++  Stream<bool> get playingStream => _playingCtl.stream;
+ 
+   @override
+-  Stream<bool> get bufferingStream => _buffering.stream;
++  Stream<bool> get bufferingStream => _bufferingCtl.stream;
+ 
+   @override
+-  Stream<bool> get completedStream => _completed.stream;
++  Stream<bool> get completedStream => _completedCtl.stream;
+ 
+   @override
+-  Stream<Map<String, dynamic>>? get errorStream => _errors.stream;
++  Stream<Map<String, dynamic>>? get errorStream => _errorCtl.stream;
+ 
+   @override
+-  Future<void> setPlaybackSpeed(double speed) async => _speed = speed;
++  Stream<void> get tracksChangedStream => _tracksChangedCtl.stream;
+ 
++  /// maml_open takes the start position and seeks before the first frame.
+   @override
+-  Future<void> setAudioTrack(int index) async {}
++  bool get nativelyHandlesStartPosition => true;
+ 
++  /// Every embedded audio stream is in the original file the player reads.
+   @override
+-  Future<void> setSubtitleTrack(
+-    int index, {
+-    bool isBitmapSubtitle = false,
+-    String? subtitleCodec,
+-    bool isExternalSubtitle = false,
+-    String? externalSubtitleUrl,
+-  }) async {}
++  bool get supportsDirectPlayAudioSwitch => true;
+ 
++  /// At any speed but 1x the player drops bitstream audio (it cannot be
++  /// stretched) and re-seeks when it comes back, so SyncPlay must hold the
++  /// player rather than nudge its rate.
+   @override
+-  Future<void> disableSubtitleTrack() async {}
++  bool get supportsSmoothRateChange => false;
+ 
++  void _setPosition(int ms) {
++    _positionMs = ms;
++    _positionStampMs = _clock.elapsedMilliseconds;
++    _positionCtl.add(Duration(milliseconds: ms));
++  }
++
++  int _estimatedMs() {
++    if (_state != 'playing') return _positionMs;
++    final since = _clock.elapsedMilliseconds - _positionStampMs;
++    final ahead = (since * _speed).round().clamp(0, _maxExtrapolationMs);
++    var ms = _positionMs + ahead;
++    if (_duration > Duration.zero && ms > _duration.inMilliseconds) {
++      ms = _duration.inMilliseconds;
++    }
++    return ms;
++  }
++
++  // ---------------------------------------------------------------- tracks
++
++  @override
++  bool get supportsRuntimeTrackSelection => true;
++
++  /// PGS, DVB and DVD subtitles are decoded by the player into RGBA
++  /// textures that the player screen places over the video.
+   @override
+-  Future<void> waitForTracksReady() async {}
++  bool get canRenderBitmapSubtitles => true;
+ 
++  /// The player demuxes every stream of the original file itself.
+   @override
+-  Future<void> waitForEmbeddedSubtitleCount(int count) async {}
++  bool get demuxesEmbeddedSubtitles => true;
+ 
+   @override
+-  Future<void> setVolume(double volume) async {}
++  Future<void> waitForTracksReady() =>
++      _tracksReady.future.timeout(const Duration(seconds: 15), onTimeout: () {});
++
++  /// The player lists every embedded subtitle in its first tracks event.
++  @override
++  Future<void> waitForEmbeddedSubtitleCount(int count) => waitForTracksReady();
++
++  Future<AmlTracks?> _knownTracks() async {
++    if (_tracks == null) await waitForTracksReady();
++    return _tracks;
++  }
++
++  @override
++  Future<void> setAudioTrack(int index) async {
++    final tracks = await _knownTracks();
++    final stream = tracks == null
++        ? null
++        : AmlTracks.indexForOrdinal(tracks.audio, index);
++    if (stream == null) {
++      debugPrint('[AmlogicPlayerBackend] no audio track $index');
++      return;
++    }
++    await _guard('setAudioTrack', () => _channel.setAudioTrack(stream));
++  }
++
++  @override
++  Future<void> setSubtitleTrack(
++    int index, {
++    bool isBitmapSubtitle = false,
++    String? subtitleCodec,
++    bool isExternalSubtitle = false,
++    String? externalSubtitleUrl,
++  }) async {
++    final tracks = await _knownTracks();
++    final embedded = tracks?.subtitle ?? const <Map<String, Object?>>[];
++    var url = externalSubtitleUrl;
++    if (!isExternalSubtitle && index > embedded.length) {
++      // An ordinal past the embedded ones is an added file.
++      final at = index - embedded.length - 1;
++      if (at >= 0 && at < _externalSubtitleUrls.length) {
++        url = _externalSubtitleUrls[at];
++      }
++    }
++    if (isExternalSubtitle || url != null) {
++      if (url == null || url.isEmpty) return;
++      await _selectExternalSubtitle(url, ordinal: index);
++      return;
++    }
++    final stream = AmlTracks.indexForOrdinal(embedded, index);
++    if (stream == null) {
++      debugPrint('[AmlogicPlayerBackend] no subtitle track $index');
++      return;
++    }
++    _clearSubtitles(stream: stream);
++    _subtitleOrdinal = index;
++    await _guard('setSubtitleTrack', () => _channel.setSubtitleTrack(stream));
++  }
++
++  @override
++  Future<void> disableSubtitleTrack() async {
++    final hadEmbedded = _subtitleStream >= 0;
++    _clearSubtitles(stream: -1);
++    _subtitleOrdinal = null;
++    if (hadEmbedded || _state != 'idle') {
++      await _guard('setSubtitleTrack', () => _channel.setSubtitleTrack(-1));
++    }
++  }
+ 
+   @override
+-  Future<void> setAudioDelay(double seconds) async {}
++  int? get activeSubtitleTrackIndex => _subtitleOrdinal;
+ 
+   @override
+-  Future<void> setSubtitleDelay(double seconds) async {}
++  Future<int?> getActiveSubtitleTrackIndexAsync() async => _subtitleOrdinal;
+ 
++  /// The player reads one input, so an external file is loaded here as text
++  /// and timed with the embedded cues. Its ordinal follows the embedded
++  /// subtitles in add order, as TrackOrdinalMapper counts them.
+   @override
+   Future<void> addExternalSubtitle(
+     String url, {
+     String? title,
+     String? language,
+     String? codec,
+-  }) async {}
++  }) async {
++    if (!_externalSubtitleUrls.contains(url)) _externalSubtitleUrls.add(url);
++  }
++
++  Future<void> _selectExternalSubtitle(String url, {int? ordinal}) async {
++    if (_subtitleStream >= 0) {
++      await _guard('setSubtitleTrack', () => _channel.setSubtitleTrack(-1));
++    }
++    _clearSubtitles(stream: -1);
++    _externalSubtitleUrl = url;
++    _subtitleOrdinal = ordinal;
++    final generation = ++_externalLoadGeneration;
++    try {
++      final body = await _fetchSubtitle(url, _headers);
++      if (generation != _externalLoadGeneration || _externalSubtitleUrl != url) {
++        return;
++      }
++      final cues = parseSubtitleText(body);
++      _timeline.addAllText(<(int, int, String)>[
++        for (final c in cues)
++          ((c.start * 1000).round(), (c.end * 1000).round(), c.text),
++      ]);
++      _retimeSubtitles();
++    } catch (e) {
++      if (generation != _externalLoadGeneration) return;
++      _errorCtl.add(<String, dynamic>{
++        'event': 'subtitleError',
++        'message': 'External subtitle failed: ${_describe(e)}',
++        'recoverable': true,
++      });
++    }
++  }
++
++  static Future<String> _dioFetch(String url, Map<String, String> headers) async {
++    final dio = Dio(
++      BaseOptions(
++        connectTimeout: const Duration(seconds: 10),
++        receiveTimeout: const Duration(seconds: 30),
++        responseType: ResponseType.plain,
++      ),
++    );
++    try {
++      final r = await dio.get<String>(url, options: Options(headers: headers));
++      return r.data ?? '';
++    } finally {
++      dio.close();
++    }
++  }
++
++  // ---------------------------------------------------------------- subtitles
++
++  void _clearSubtitles({required int stream}) {
++    _subtitleStream = stream;
++    _externalSubtitleUrl = null;
++    _externalLoadGeneration++;
++    _timeline.clear();
++    subtitleFrame.value = AmlSubtitleFrame.empty;
++    _retimeSubtitles();
++  }
++
++  bool get _subtitlesActive =>
++      _subtitleStream >= 0 || _externalSubtitleUrl != null;
++
++  void _onSubtitleText(Map<String, Object?> e) {
++    final stream = _int(e['stream']);
++    if (stream == null || stream != _subtitleStream) return;
++    if (e.containsKey('header')) return; // ASS script header: styles unused
++    final start = _int(e['start_ms']);
++    final end = _int(e['end_ms']) ?? -1;
++    final text = e['text'];
++    if (start == null || text is! String) return;
++    _timeline.addText(start, end, plainSubtitleText(text, ass: e['ass'] == true));
++    _retimeSubtitles();
++  }
++
++  void _onSubtitleBitmap(Map<String, Object?> e) {
++    final stream = _int(e['stream']);
++    final parts = _int(e['parts']) ?? 0;
++    // A clear for another stream is the player wiping the old track after a
++    // switch; it was already cleared here.
++    if (stream == null || stream != _subtitleStream) return;
++    final textureId = _int(e['textureId']);
++    final width = _int(e['width']) ?? 0;
++    final height = _int(e['height']) ?? 0;
++    AmlSubtitleBitmap? bitmap;
++    if (parts > 0 && textureId != null && textureId >= 0 && width > 0 && height > 0) {
++      bitmap = AmlSubtitleBitmap(
++        textureId: textureId,
++        rect: Rect.fromLTWH(
++          (_int(e['x']) ?? 0).toDouble(),
++          (_int(e['y']) ?? 0).toDouble(),
++          width.toDouble(),
++          height.toDouble(),
++        ),
++        canvas: Size(
++          (_int(e['canvas_width']) ?? 0).toDouble(),
++          (_int(e['canvas_height']) ?? 0).toDouble(),
++        ),
++      );
++    }
++    _timeline.addBitmapPart(
++      startMs: _int(e['start_ms']) ?? -1,
++      endMs: _int(e['end_ms']) ?? -1,
++      part: _int(e['part']) ?? 0,
++      parts: bitmap == null ? 0 : parts,
++      bitmap: bitmap,
++      nowMs: _estimatedMs(),
++    );
++    _retimeSubtitles();
++  }
+ 
++  /// The subtitle position: the player's, less the subtitle delay (a
++  /// positive delay shows the lines later).
++  int get _subtitlePositionMs =>
++      _estimatedMs() - (subtitleDelaySeconds * 1000).round();
++
++  /// Recomputes [subtitleFrame] now and keeps a timer running while the
++  /// player plays and a track is selected.
++  void _retimeSubtitles() {
++    if (_disposed) return;
++    if (!_subtitlesActive) {
++      _subtitleTimer?.cancel();
++      _subtitleTimer = null;
++      if (!subtitleFrame.value.isEmpty) {
++        subtitleFrame.value = AmlSubtitleFrame.empty;
++      }
++      return;
++    }
++    final pos = _subtitlePositionMs;
++    _timeline.prune(pos);
++    final frame = _timeline.frameAt(pos);
++    if (frame != subtitleFrame.value) subtitleFrame.value = frame;
++    final tick = isPlaying;
++    if (tick && _subtitleTimer == null) {
++      _subtitleTimer = Timer.periodic(subtitleTick, (_) => _retimeSubtitles());
++    } else if (!tick) {
++      _subtitleTimer?.cancel();
++      _subtitleTimer = null;
++    }
++  }
++
++  @override
++  Future<void> setSubtitleDelay(double seconds) async {
++    subtitleDelaySeconds = seconds;
++    _retimeSubtitles();
++  }
++
++  /// The overlay reads the style from the settings itself
++  /// (SubtitleStyle.forResolution, as media_kit's text view does); this only
++  /// tells it to rebuild.
+   @override
+   Future<void> configureSubtitleStyle({
+     int? textColor,
+@@ -170,31 +853,65 @@ class AmlogicPlayerBackend extends PlayerBackend {
+     double? shadowOffset,
+     double? shadowBlur,
+     String? fontFamily,
+-  }) async {}
++  }) async {
++    subtitleStyleRevision.value++;
++  }
+ 
++  /// ASS is drawn as text with Moonfin's style either way: there is no
++  /// libass on the box.
+   @override
+   Future<void> setSubtitleRendererMode(SubtitleRendererMode mode) async {}
+ 
+-  /// libmoonfin_aml switches audio and subtitle streams in place.
+-  @override
+-  bool get supportsRuntimeTrackSelection => true;
++  // ---------------------------------------------------------------- misc
++
++  Future<void> _guard(String what, Future<void> Function() call) async {
++    try {
++      await call();
++    } on AmlPlayerException catch (e) {
++      debugPrint('[AmlogicPlayerBackend] $what: $e');
++      if (e.code == -2) return; // MAML_ERR_STATE: e.g. pause while idle
++      _errorCtl.add(<String, dynamic>{
++        'event': 'warning',
++        'message': '$what: $e',
++        'recoverable': true,
++      });
++    } on PlatformException catch (e) {
++      debugPrint('[AmlogicPlayerBackend] $what: ${e.code} ${e.message}');
++    } on MissingPluginException catch (e) {
++      debugPrint('[AmlogicPlayerBackend] $what: $e');
++    }
++  }
+ 
+-  /// PGS and DVB are decoded by the player into RGBA overlays.
+-  @override
+-  bool get canRenderBitmapSubtitles => true;
++  static String _describe(Object e) => switch (e) {
++    AmlPlayerException() => e.toString(),
++    PlatformException() =>
++      e.code == 'no_player'
++          ? 'The player library is not loaded (${e.message ?? e.code})'
++          : '${e.code}: ${e.message ?? ''}',
++    MissingPluginException() => 'Not running under the Moonfin shell',
++    _ => e.toString(),
++  };
+ 
+-  /// The player demuxes every stream of the original file itself.
+-  @override
+-  bool get demuxesEmbeddedSubtitles => true;
++  static int? _int(Object? v) => v is num ? v.toInt() : null;
+ 
+   @override
+   void dispose() {
+-    _position.close();
+-    _duration.close();
+-    _buffer.close();
+-    _playing.close();
+-    _buffering.close();
+-    _completed.close();
+-    _errors.close();
++    if (_disposed) return;
++    _disposed = true;
++    _subtitleTimer?.cancel();
++    unawaited(_eventSub?.cancel());
++    _positionCtl.close();
++    _durationCtl.close();
++    _bufferCtl.close();
++    _playingCtl.close();
++    _bufferingCtl.close();
++    _completedCtl.close();
++    _errorCtl.close();
++    _tracksChangedCtl.close();
++    subtitleFrame.dispose();
++    subtitleStyleRevision.dispose();
++    videoInfo.dispose();
++    outputInfo.dispose();
++    unawaited(_guard('dispose', _channel.dispose));
+   }
+ }
+diff --git a/test/coreelec/amlogic_player_backend_test.dart b/test/coreelec/amlogic_player_backend_test.dart
+index acb10637e..fbd2d666d 100644
+--- a/test/coreelec/amlogic_player_backend_test.dart
++++ b/test/coreelec/amlogic_player_backend_test.dart
+@@ -1,10 +1,19 @@
++import 'dart:async';
++import 'dart:convert';
++
++import 'package:flutter/services.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:jellyfin_preference/jellyfin_preference.dart';
++import 'package:moonfin/playback/aml_subtitle_timeline.dart';
+ import 'package:moonfin/playback/amlogic_player_backend.dart';
++import 'package:moonfin/preference/preference_constants.dart';
+ import 'package:moonfin/preference/user_preferences.dart';
++import 'package:moonfin_shell/moonfin_shell.dart';
+ import 'package:playback_core/playback_core.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
+ 
++import 'fake_aml_channel.dart';
++
+ Future<UserPreferences> _prefs([Map<String, Object> values = const {}]) async {
+   SharedPreferences.setMockInitialValues(<String, Object>{
+     'pref_last_server_id': 'srv1',
+@@ -16,61 +25,659 @@ Future<UserPreferences> _prefs([Map<String, Object> values = const {}]) async {
+   return UserPreferences(store);
+ }
+ 
++/// Lets the broadcast streams deliver.
++Future<void> _settle() => Future<void>.delayed(Duration.zero);
++
++const _url = 'http://jellyfin:8096/Videos/abc/stream?static=true';
++
+ void main() {
+   TestWidgetsFlutterBinding.ensureInitialized();
+ 
+-  test('is a PlayerBackend that renders bitmap subtitles itself', () async {
+-    final backend = AmlogicPlayerBackend(await _prefs());
+-    addTearDown(backend.dispose);
+-    expect(backend, isA<PlayerBackend>());
+-    expect(backend.canRenderBitmapSubtitles, isTrue);
+-    expect(backend.supportsRuntimeTrackSelection, isTrue);
+-    expect(backend.demuxesEmbeddedSubtitles, isTrue);
+-  });
++  late FakeAmlChannel channel;
++  late FakeStopwatch clock;
++  late AmlogicPlayerBackend backend;
++  late List<String> subtitleFetches;
+ 
+-  test('uses the channel names of the shell', () {
+-    expect(AmlogicPlayerBackend.methodChannelName, 'moonfin/aml_player');
+-    expect(
+-      AmlogicPlayerBackend.eventChannelName,
+-      'moonfin/aml_player/events',
++  Future<AmlogicPlayerBackend> make([Map<String, Object> prefs = const {}]) async {
++    channel = FakeAmlChannel();
++    clock = FakeStopwatch();
++    subtitleFetches = [];
++    backend = AmlogicPlayerBackend(
++      await _prefs(prefs),
++      channel: channel,
++      clock: clock,
++      fetchSubtitle: (url, headers) async {
++        subtitleFetches.add('$url ${jsonEncode(headers)}');
++        return '1\n00:00:01,000 --> 00:00:02,500\nOutside <b>file</b>\n\n'
++            '2\n00:00:03,000 --> 00:00:04,000\nSecond\n';
++      },
+     );
++    addTearDown(() async {
++      backend.dispose();
++      await channel.close();
++    });
++    return backend;
++  }
++
++  /// Opens [_url] and replays an amlplay log into the backend.
++  Future<void> openAndReplay(
++    List<Map<String, Object?>> log, {
++    Map<String, dynamic> payload = const {},
++    bool Function(Map<String, Object?>)? until,
++  }) async {
++    await backend.play(<String, dynamic>{'url': _url, ...payload});
++    for (final e in log) {
++      if (until != null && until(e)) break;
++      channel.emit(e);
++    }
++    await _settle();
++  }
++
++  group('PlayerBackend surface', () {
++    test('is a PlayerBackend that renders bitmap subtitles itself', () async {
++      await make();
++      expect(backend, isA<PlayerBackend>());
++      expect(backend.canRenderBitmapSubtitles, isTrue);
++      expect(backend.supportsRuntimeTrackSelection, isTrue);
++      expect(backend.demuxesEmbeddedSubtitles, isTrue);
++      expect(backend.nativelyHandlesStartPosition, isTrue);
++      expect(backend.supportsDirectPlayAudioSwitch, isTrue);
++      expect(backend.supportsSmoothRateChange, isFalse);
++    });
++
++    test('uses the channel names of the shell', () {
++      expect(AmlogicPlayerBackend.methodChannelName, 'moonfin/aml_player');
++      expect(
++        AmlogicPlayerBackend.eventChannelName,
++        'moonfin/aml_player/events',
++      );
++    });
++
++    test('device profile is the CoreELEC one with the default bitrate', () async {
++      await make();
++      final profile = backend.getDeviceProfile();
++      expect(profile['Name'], 'Moonfin CoreELEC');
++      expect(profile['MaxStreamingBitrate'], 120000000);
++    });
++
++    test('device profile follows the bitrate and subtitle settings', () async {
++      final prefs = await _prefs();
++      await prefs.set(UserPreferences.maxBitrate, '40');
++      await prefs.set(UserPreferences.pgsDirectPlay, false);
++      final b = AmlogicPlayerBackend(prefs, channel: FakeAmlChannel());
++      addTearDown(b.dispose);
++      final profile = b.getDeviceProfile();
++      expect(profile['MaxStreamingBitrate'], 40000000);
++      final pgs = (profile['SubtitleProfiles'] as List)
++          .cast<Map<String, dynamic>>()
++          .where((s) => s['Format'] == 'pgssub')
++          .map((s) => s['Method'])
++          .toSet();
++      expect(pgs, <String>{'Encode'});
++    });
+   });
+ 
+-  test('device profile is the CoreELEC one with the default bitrate', () async {
+-    final backend = AmlogicPlayerBackend(await _prefs());
+-    addTearDown(backend.dispose);
+-    final profile = backend.getDeviceProfile();
+-    expect(profile['Name'], 'Moonfin CoreELEC');
+-    expect(profile['MaxStreamingBitrate'], 120000000);
++  group('open', () {
++    test('play() opens the payload with headers, start, audio and passthrough', () async {
++      await make();
++      await backend.play(<String, dynamic>{
++        'url': _url,
++        'headers': {'X-Emby-Token': 'tok'},
++        'audioStreamIndex': 2,
++        'autoPlay': true,
++        'isLive': false,
++        'mediaType': 'video',
++      }, startPosition: const Duration(minutes: 12, milliseconds: 5));
++      expect(channel.methods, ['open']);
++      final a = channel.lastArgs('open');
++      expect(a['url'], _url);
++      expect(a['headers'], {'X-Emby-Token': 'tok'});
++      expect(a['startMs'], 720005);
++      expect(a['options'], {
++        'audio': 2,
++        'subtitle': -1,
++        'autoplay': true,
++        'passthrough': ['ac3', 'eac3', 'dts', 'dtshd', 'truehd'],
++      });
++      expect(backend.position, const Duration(minutes: 12, milliseconds: 5));
++      expect(backend.playWhenReady, isTrue);
++    });
++
++    test('autoPlay false opens paused; a bare URL string plays too', () async {
++      await make();
++      await backend.play(<String, dynamic>{'url': _url, 'autoPlay': false});
++      expect((channel.lastArgs('open')['options'] as Map)['autoplay'], false);
++      expect(backend.playWhenReady, isFalse);
++      await backend.play(_url);
++      expect(channel.lastArgs('open')['url'], _url);
++      expect((channel.lastArgs('open')['options'] as Map).containsKey('audio'), isFalse);
++    });
++
++    test('the last video rectangle is sent again after each open', () async {
++      await make();
++      await backend.setVideoRect(const Rect.fromLTWH(2880, 1620, 960, 540));
++      await backend.play(const <String, dynamic>{'url': _url});
++      expect(channel.methods, ['setVideoRect', 'open', 'setVideoRect']);
++      expect(channel.lastArgs('setVideoRect'), {'x': 2880, 'y': 1620, 'w': 960, 'h': 540});
++    });
++
++    test('an empty URL does nothing', () async {
++      await make();
++      await backend.play(const <String, dynamic>{'url': ''});
++      expect(channel.calls, isEmpty);
++    });
++
++    test('passthrough follows the settings', () async {
++      final prefs = await _prefs();
++      expect(AmlogicPlayerBackend.passthroughCodecs(prefs), hasLength(5));
++      await prefs.set(UserPreferences.audioPassthroughMode, AudioPassthroughMode.manual);
++      await prefs.set(UserPreferences.ac3PassthroughEnabled, true);
++      await prefs.set(UserPreferences.eac3PassthroughEnabled, false);
++      await prefs.set(UserPreferences.dtsCorePassthroughEnabled, false);
++      await prefs.set(UserPreferences.dtsHdPassthroughEnabled, false);
++      await prefs.set(UserPreferences.trueHdPassthroughEnabled, true);
++      expect(AmlogicPlayerBackend.passthroughCodecs(prefs), ['ac3', 'truehd']);
++      await prefs.set(UserPreferences.audioPassthroughMode, AudioPassthroughMode.disabled);
++      expect(AmlogicPlayerBackend.passthroughCodecs(prefs), isEmpty);
++      await prefs.set(UserPreferences.audioPassthroughMode, AudioPassthroughMode.auto);
++      await prefs.set(UserPreferences.downmixToStereo, true);
++      expect(AmlogicPlayerBackend.passthroughCodecs(prefs), isEmpty);
++    });
++
++    test('a shell without the player library reports an error and throws', () async {
++      await make();
++      final errors = <Map<String, dynamic>>[];
++      backend.errorStream!.listen(errors.add);
++      channel.failNext['open'] = PlatformException(code: 'no_player', message: 'dlopen failed');
++      await expectLater(
++        backend.play(const <String, dynamic>{'url': _url}),
++        throwsA(isA<PlatformException>()),
++      );
++      await _settle();
++      expect(errors.single['event'], 'error');
++      expect(errors.single['message'], contains('not loaded'));
++      expect(backend.playerState, 'error');
++    });
+   });
+ 
+-  test('device profile follows the bitrate and subtitle settings', () async {
+-    final prefs = await _prefs();
+-    await prefs.set(UserPreferences.maxBitrate, '40');
+-    await prefs.set(UserPreferences.pgsDirectPlay, false);
+-    final backend = AmlogicPlayerBackend(prefs);
+-    addTearDown(backend.dispose);
+-    final profile = backend.getDeviceProfile();
+-    expect(profile['MaxStreamingBitrate'], 40000000);
+-    final pgs = (profile['SubtitleProfiles'] as List)
+-        .cast<Map<String, dynamic>>()
+-        .where((s) => s['Format'] == 'pgssub')
+-        .map((s) => s['Method'])
+-        .toSet();
+-    expect(pgs, <String>{'Encode'});
++  group('recorded amlplay events (Profile 7 FEL clip, fake hardware)', () {
++    test('drive duration, tracks, video, playing and buffering', () async {
++      await make();
++      final playing = <bool>[];
++      final buffering = <bool>[];
++      final durations = <Duration>[];
++      final completed = <bool>[];
++      backend.playingStream.listen(playing.add);
++      backend.bufferingStream.listen(buffering.add);
++      backend.durationStream.listen(durations.add);
++      backend.completedStream.listen(completed.add);
++      var tracksChanged = 0;
++      backend.tracksChangedStream.listen((_) => tracksChanged++);
++
++      final log = amlplayLog('amlplay_dv_p7_fel.jsonl');
++      // Up to the first "playing".
++      final firstPlaying = log.indexWhere(
++        (e) => e['type'] == 'state' && e['state'] == 'playing',
++      );
++      await openAndReplay(log.sublist(0, firstPlaying + 1));
++      expect(backend.duration, const Duration(milliseconds: 6016));
++      expect(durations.last, const Duration(milliseconds: 6016));
++      expect(backend.isPlaying, isTrue);
++      expect(backend.isBuffering, isFalse);
++      expect(tracksChanged, 1);
++      final tracks = backend.tracks!;
++      expect([for (final t in tracks.audio) t['codec']], ['truehd', 'eac3', 'dts', 'aac']);
++      expect([for (final t in tracks.subtitle) t['index']], [5, 6, 7]);
++      expect(tracks.selectedAudio, 1);
++      final video = backend.videoInfo.value!;
++      expect(video['dv_profile'], 7);
++      expect(video['el_present'], isTrue);
++      expect(video['fel'], isTrue);
++      expect(backend.outputInfo.value!['audio_format'], 'truehd-passthrough');
++
++      // The rest: pause, seek 2000, play, a bad subtitle index, stop.
++      for (final e in log.sublist(firstPlaying + 1)) {
++        channel.emit(e);
++      }
++      await _settle();
++      expect(backend.playerState, 'ended');
++      expect(backend.isPlaying, isFalse);
++      // buffering on (opening), off (playing), on and off around the seek.
++      expect(buffering, [true, false, true, false]);
++      expect(playing, [true, false, true, false]);
++      // Stopped, not played out.
++      expect(completed.where((c) => c), isEmpty);
++      expect(backend.position, const Duration(milliseconds: 3059));
++      expect(backend.buffer, const Duration(milliseconds: 5999));
++      expect(backend.outputInfo.value!['frames_released'], 31);
++    });
++
++    test('events of the previous title are dropped until the new one opens', () async {
++      await make();
++      await backend.play(const <String, dynamic>{'url': _url});
++      // The open stops what played before: its end and a late position.
++      channel.emit({'type': 'position', 'ms': 99000, 'buffered_ms': 99000});
++      channel.emit({'type': 'state', 'state': 'ended', 'reason': 'stopped'});
++      channel.emit({'type': 'duration', 'ms': 1234});
++      await _settle();
++      expect(backend.duration, Duration.zero);
++      expect(backend.position, Duration.zero);
++      channel.emit({'type': 'state', 'state': 'opening'});
++      channel.emit({'type': 'duration', 'ms': 6016});
++      await _settle();
++      expect(backend.isBuffering, isTrue);
++      expect(backend.duration, const Duration(milliseconds: 6016));
++    });
++
++    test('ended eof completes; a live duration of -1 reads as zero', () async {
++      await make();
++      final completed = <bool>[];
++      backend.completedStream.listen(completed.add);
++      await openAndReplay([
++        {'type': 'state', 'state': 'opening'},
++        {'type': 'duration', 'ms': -1},
++        {'type': 'state', 'state': 'playing'},
++        {'type': 'state', 'state': 'ended', 'reason': 'eof'},
++      ]);
++      expect(backend.duration, Duration.zero);
++      expect(completed, [false, true]);
++    });
++
++    test('position is extrapolated between events while playing, capped', () async {
++      await make();
++      await openAndReplay([
++        {'type': 'state', 'state': 'opening'},
++        {'type': 'duration', 'ms': 600000},
++        {'type': 'state', 'state': 'playing'},
++        {'type': 'position', 'ms': 10000, 'buffered_ms': 18000},
++      ]);
++      clock.ms += 200;
++      expect(backend.position, const Duration(milliseconds: 10200));
++      clock.ms += 5000;
++      expect(backend.position, const Duration(milliseconds: 11000));
++      channel.emit({'type': 'state', 'state': 'paused'});
++      await _settle();
++      clock.ms += 3000;
++      expect(backend.position, const Duration(milliseconds: 11000));
++    });
+   });
+ 
+-  test('the stub reports play as an error instead of hanging', () async {
+-    final backend = AmlogicPlayerBackend(await _prefs());
+-    addTearDown(backend.dispose);
+-    final errors = <Map<String, dynamic>>[];
+-    final sub = backend.errorStream!.listen(errors.add);
+-    addTearDown(sub.cancel);
+-    await expectLater(
+-      backend.play(const <String, dynamic>{'url': 'http://x/'}),
+-      throwsUnimplementedError,
++  group('transport and tracks', () {
++    Future<void> opened() async {
++      await make();
++      final log = amlplayLog('amlplay_dv_p7_fel.jsonl');
++      await openAndReplay(log, until: (e) => e['type'] == 'state' && e['state'] == 'paused');
++      channel.calls.clear();
++    }
++
++    test('one channel call per transport member', () async {
++      await opened();
++      await backend.pause();
++      expect(backend.playWhenReady, isFalse);
++      await backend.resume();
++      expect(backend.playWhenReady, isTrue);
++      await backend.seekTo(const Duration(seconds: 4));
++      expect(backend.position, const Duration(seconds: 4));
++      await backend.setPlaybackSpeed(1.5);
++      expect(backend.playbackSpeed, 1.5);
++      await backend.setAudioDelay(-0.25);
++      await backend.setAudioDelay(30);
++      await backend.setVolume(0.3);
++      await backend.setVideoRect(const Rect.fromLTWH(0, 0, 3840, 2160));
++      await backend.setVideoRect(const Rect.fromLTWH(0, 0, 3840, 2160));
++      await backend.stop();
++      expect(channel.log, [
++        'pause',
++        'play',
++        'seek {"ms":4000}',
++        'setSpeed {"speed":1.5}',
++        'setAudioDelay {"ms":-250}',
++        'setAudioDelay {"ms":10000}',
++        'setVideoRect {"x":0,"y":0,"w":3840,"h":2160}',
++        'stop',
++      ]);
++      expect(backend.isPlaying, isFalse);
++      expect(backend.playerState, 'idle');
++    });
++
++    test('track ordinals map onto the player stream indexes', () async {
++      await opened();
++      // Audio ordinal 3 is the third audio stream: DTS, index 3.
++      await backend.setAudioTrack(3);
++      // Subtitle ordinal 3 is the PGS track, index 7.
++      await backend.setSubtitleTrack(3, isBitmapSubtitle: true, subtitleCodec: 'pgssub');
++      expect(backend.activeSubtitleTrackIndex, 3);
++      // Out of range: nothing is sent.
++      await backend.setAudioTrack(9);
++      await backend.setSubtitleTrack(0);
++      await backend.disableSubtitleTrack();
++      expect(backend.activeSubtitleTrackIndex, isNull);
++      expect(channel.log, [
++        'setAudioTrack {"index":3}',
++        'setSubtitleTrack {"index":7}',
++        'setSubtitleTrack {"index":-1}',
++      ]);
++    });
++
++    test('a track call waits for the track list', () async {
++      await make();
++      await backend.play(const <String, dynamic>{'url': _url});
++      final pending = backend.setAudioTrack(2);
++      await _settle();
++      expect(channel.methods, ['open']);
++      final log = amlplayLog('amlplay_dv_p7_fel.jsonl');
++      for (final e in log.takeWhile((e) => e['type'] != 'video')) {
++        channel.emit(e);
++      }
++      await pending;
++      expect(channel.lastArgs('setAudioTrack'), {'index': 2});
++    });
++
++    test('player errors map onto the manager error events', () async {
++      await opened();
++      final errors = <Map<String, dynamic>>[];
++      backend.errorStream!.listen(errors.add);
++      // As recorded: a subtitle switch to a non-subtitle stream.
++      channel.emit({
++        'type': 'error', 'code': -1, 'name': 'invalid',
++        'message': 'stream 2 is not a subtitle stream', 'recoverable': true,
++      });
++      channel.emit({
++        'type': 'error', 'code': -3, 'name': 'io',
++        'message': 'read error', 'recoverable': false,
++      });
++      channel.emit({
++        'type': 'error', 'code': -7, 'name': 'device',
++        'message': 'codec_init failed', 'recoverable': false,
++      });
++      await _settle();
++      expect([for (final e in errors) e['event']],
++          ['subtitleError', 'playerError', 'error', 'error']);
++      expect(errors[1]['kind'], 'network');
++      expect(errors[3]['message'], 'codec_init failed');
++    });
++
++    test('a refused call becomes a warning, a state refusal is ignored', () async {
++      await opened();
++      final errors = <Map<String, dynamic>>[];
++      backend.errorStream!.listen(errors.add);
++      channel.failNext['setSpeed'] = AmlPlayerException('setSpeed', -1);
++      channel.failNext['pause'] = AmlPlayerException('pause', -2);
++      await backend.setPlaybackSpeed(20);
++      await backend.pause();
++      await _settle();
++      expect(errors.single['event'], 'warning');
++    });
++  });
++
++  group('subtitles (recorded text cues)', () {
++    late List<Map<String, Object?>> log;
++
++    Future<void> openedWithSubs() async {
++      await make();
++      log = amlplayLog('amlplay_text_subs.jsonl');
++      await openAndReplay(log, until: (e) => e['type'] == 'subtitle_text');
++      channel.calls.clear();
++    }
++
++    Iterable<Map<String, Object?>> cuesOf(int stream) => log.where(
++      (e) => e['type'] == 'subtitle_text' && e['stream'] == stream,
+     );
+-    await Future<void>.delayed(Duration.zero);
+-    expect(errors.single['code'], 'not_implemented');
++
++    Future<AmlSubtitleFrame> at(int ms) async {
++      channel.emit({'type': 'state', 'state': 'paused'});
++      channel.emit({'type': 'position', 'ms': ms, 'buffered_ms': 6000});
++      await _settle();
++      return backend.subtitleFrame.value;
++    }
++
++    test('SubRip cues arrive early and show at their time', () async {
++      await openedWithSubs();
++      await backend.setSubtitleTrack(1);
++      expect(channel.log, ['setSubtitleTrack {"index":3}']);
++      for (final e in cuesOf(3)) {
++        channel.emit(e);
++      }
++      await _settle();
++      expect((await at(400)).lines, isEmpty);
++      await _settle();
++      expect((await at(500)).lines, ['First line']);
++      await _settle();
++      expect((await at(2200)).lines, isEmpty);
++      await _settle();
++      expect((await at(3999)).lines, ['Second line']);
++      await _settle();
++      expect((await at(4000)).lines, isEmpty);
++    });
++
++    test('ASS lines lose their fields and overrides; repeats show once', () async {
++      await openedWithSubs();
++      await backend.setSubtitleTrack(2);
++      expect(channel.log, ['setSubtitleTrack {"index":4}']);
++      for (final e in cuesOf(4)) {
++        channel.emit(e); // the recording holds the same cue three times
++      }
++      await _settle();
++      expect((await at(1500)).lines, ['ASS cue']);
++    });
++
++    test('cues of the old stream are ignored after a switch', () async {
++      await openedWithSubs();
++      await backend.setSubtitleTrack(2);
++      for (final e in cuesOf(3)) {
++        channel.emit(e);
++      }
++      await _settle();
++      expect((await at(600)).isEmpty, isTrue);
++    });
++
++    test('the subtitle delay moves the lines', () async {
++      await openedWithSubs();
++      await backend.setSubtitleTrack(1);
++      for (final e in cuesOf(3)) {
++        channel.emit(e);
++      }
++      await backend.setSubtitleDelay(1.0);
++      await _settle();
++      expect((await at(1000)).lines, isEmpty);
++      await _settle();
++      expect((await at(1600)).lines, ['First line']);
++      expect(backend.subtitleDelaySeconds, 1.0);
++    });
++
++    test('the overlay re-times on its own while playing', () async {
++      await openedWithSubs();
++      await backend.setSubtitleTrack(1);
++      for (final e in cuesOf(3)) {
++        channel.emit(e);
++      }
++      channel.emit({'type': 'state', 'state': 'playing'});
++      channel.emit({'type': 'position', 'ms': 300, 'buffered_ms': 6000});
++      await _settle();
++      expect(backend.subtitleFrame.value.isEmpty, isTrue);
++      clock.ms += 300;
++      await Future<void>.delayed(AmlogicPlayerBackend.subtitleTick * 2);
++      expect(backend.subtitleFrame.value.lines, ['First line']);
++    });
++
++    test('an external file is fetched with the stream headers and timed here', () async {
++      await make();
++      await backend.play(<String, dynamic>{
++        'url': _url,
++        'headers': {'X-Emby-Token': 'tok'},
++      });
++      final log = amlplayLog('amlplay_text_subs.jsonl');
++      for (final e in log.takeWhile((e) => e['type'] != 'video')) {
++        channel.emit(e);
++      }
++      await _settle();
++      await backend.setSubtitleTrack(1);
++      channel.calls.clear();
++      // Two embedded subtitles, so the first added file is ordinal 3.
++      await backend.addExternalSubtitle('http://jf/sub.srt?api_key=k', codec: 'srt');
++      await backend.setSubtitleTrack(3, isExternalSubtitle: true,
++          externalSubtitleUrl: 'http://jf/sub.srt?api_key=k');
++      expect(channel.log, ['setSubtitleTrack {"index":-1}']);
++      expect(subtitleFetches, ['http://jf/sub.srt?api_key=k {"X-Emby-Token":"tok"}']);
++      expect(backend.activeSubtitleTrackIndex, 3);
++      expect((await at(1200)).lines, ['Outside file']);
++      await _settle();
++      expect((await at(3500)).lines, ['Second']);
++      // The same file picked by ordinal alone.
++      await backend.disableSubtitleTrack();
++      await backend.setSubtitleTrack(3);
++      expect(subtitleFetches, hasLength(2));
++    });
++  });
++
++  group('subtitles (bitmap parts)', () {
++    Map<String, Object?> part(int start, int end, int part, int parts, int tex,
++            {int x = 0, int y = 900}) =>
++        {
++          'type': 'subtitle_bitmap', 'stream': 7, 'start_ms': start,
++          'end_ms': end, 'x': x, 'y': y, 'width': 400, 'height': 60,
++          'canvas_width': 1920, 'canvas_height': 1080, 'part': part,
++          'parts': parts, 'textureId': tex,
++        };
++
++    Future<void> openedPgs() async {
++      await make();
++      final log = amlplayLog('amlplay_dv_p7_fel.jsonl');
++      await openAndReplay(log, until: (e) => e['type'] == 'state' && e['state'] == 'paused');
++      await backend.setSubtitleTrack(3, isBitmapSubtitle: true);
++      channel.emit({'type': 'state', 'state': 'paused'});
++    }
++
++    Future<AmlSubtitleFrame> at(int ms) async {
++      channel.emit({'type': 'position', 'ms': ms, 'buffered_ms': 6000});
++      await _settle();
++      return backend.subtitleFrame.value;
++    }
++
++    test('a two-part group shows from its start to its end', () async {
++      await openedPgs();
++      channel.emit(part(1000, 3000, 0, 2, 11, x: 100));
++      channel.emit(part(1000, 3000, 1, 2, 11, x: 700));
++      await _settle();
++      expect((await at(900)).bitmaps, isEmpty);
++      await _settle();
++      final f = await at(1000);
++      expect(f.bitmaps.map((b) => b.rect.left), [100, 700]);
++      expect(f.bitmaps.first.canvas, const Size(1920, 1080));
++      expect(f.bitmaps.first.textureId, 11);
++      await _settle();
++      expect((await at(3000)).bitmaps, isEmpty);
++    });
++
++    test('PGS end -1 lasts until the clear that follows', () async {
++      await openedPgs();
++      channel.emit(part(1000, -1, 0, 1, 11));
++      channel.emit({
++        'type': 'subtitle_bitmap', 'stream': 7, 'start_ms': 2500, 'end_ms': -1,
++        'x': 0, 'y': 0, 'width': 0, 'height': 0, 'canvas_width': 1920,
++        'canvas_height': 1080, 'part': 0, 'parts': 0, 'textureId': 11,
++      });
++      await _settle();
++      expect((await at(2400)).bitmaps, hasLength(1));
++      await _settle();
++      expect((await at(2500)).bitmaps, isEmpty);
++    });
++
++    test('a clear at -1 wipes at once; parts of another stream are ignored', () async {
++      await openedPgs();
++      channel.emit(part(1000, 5000, 0, 1, 11));
++      await _settle();
++      expect((await at(1500)).bitmaps, hasLength(1));
++      channel.emit({...part(-1, -1, 0, 0, 11), 'stream': 5});
++      await _settle();
++      expect((await at(1600)).bitmaps, hasLength(1));
++      channel.emit({...part(-1, -1, 0, 0, 11), 'width': 0, 'height': 0});
++      await _settle();
++      expect((await at(1700)).bitmaps, isEmpty);
++    });
++  });
++
++  group('timeline helpers', () {
++    test('plainSubtitleText', () {
++      expect(plainSubtitleText(r'0,0,Default,,0,0,0,,{\i1}Hi,{\i0} there\Nnext', ass: true),
++          'Hi, there\nnext');
++      expect(plainSubtitleText(r'Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,A\hB', ass: true),
++          'A B');
++      expect(plainSubtitleText('0,0,Default', ass: true), '');
++      expect(plainSubtitleText('<i>One</i>\r\n <font color="red">two</font> ', ass: false),
++          'One\ntwo');
++    });
++
++    test('overlapping cues show together in start order', () {
++      final t = AmlSubtitleTimeline()
++        ..addText(2000, 4000, 'B')
++        ..addText(1000, 3000, 'A')
++        ..addText(5000, -1, 'C')
++        ..addText(7000, 8000, 'D');
++      expect(t.frameAt(2500).lines, ['A', 'B']);
++      expect(t.frameAt(6900).lines, ['C']);
++      expect(t.frameAt(7000).lines, ['D']);
++      t.prune(200000);
++      expect(t.frameAt(7500).lines, isEmpty);
++    });
++  });
++
++  group('the real AmlPlayerChannel on the wire', () {
++    test('methods and the JSON event stream as the shell speaks them', () async {
++      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
++      final calls = <MethodCall>[];
++      messenger.setMockMethodCallHandler(
++        const MethodChannel('moonfin/aml_player'),
++        (call) async {
++          calls.add(call);
++          return 0;
++        },
++      );
++      late MockStreamHandlerEventSink sink;
++      final listening = Completer<void>();
++      messenger.setMockStreamHandler(
++        const EventChannel('moonfin/aml_player/events'),
++        MockStreamHandler.inline(onListen: (args, s) {
++          sink = s;
++          listening.complete();
++        }),
++      );
++      addTearDown(() {
++        messenger.setMockMethodCallHandler(const MethodChannel('moonfin/aml_player'), null);
++        messenger.setMockStreamHandler(const EventChannel('moonfin/aml_player/events'), null);
++      });
++
++      final b = AmlogicPlayerBackend(await _prefs());
++      addTearDown(b.dispose);
++      await b.play(const <String, dynamic>{
++        'url': _url, 'headers': {'X-Emby-Token': 'tok'}, 'audioStreamIndex': 1,
++      });
++      await listening.future;
++      for (final line in [
++        '{"type":"state","state":"opening"}',
++        '{"type":"duration","ms":6016}',
++        '{"type":"state","state":"playing"}',
++        '{"type":"position","ms":250,"buffered_ms":6000}',
++      ]) {
++        sink.success(line);
++      }
++      await _settle();
++      expect(b.duration, const Duration(milliseconds: 6016));
++      expect(b.isPlaying, isTrue);
++      await b.seekTo(const Duration(seconds: 2));
++      await b.setVideoRect(const Rect.fromLTRB(10, 20, 1930, 1100));
++      expect([for (final c in calls) c.method], ['open', 'seek', 'setVideoRect']);
++      expect(calls[0].arguments, {
++        'url': _url,
++        'headers': {'X-Emby-Token': 'tok'},
++        'startMs': 0,
++        'options': {
++          'audio': 1, 'subtitle': -1, 'autoplay': true,
++          'passthrough': ['ac3', 'eac3', 'dts', 'dtshd', 'truehd'],
++        },
++      });
++      expect(calls[1].arguments, {'ms': 2000});
++      expect(calls[2].arguments, {'x': 10, 'y': 20, 'w': 1920, 'h': 1080});
++    });
+   });
+ }
+diff --git a/test/coreelec/fake_aml_channel.dart b/test/coreelec/fake_aml_channel.dart
+new file mode 100644
+index 000000000..3f5afe7c7
+--- /dev/null
++++ b/test/coreelec/fake_aml_channel.dart
+@@ -0,0 +1,140 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++import 'dart:ui';
++
++import 'package:moonfin_shell/moonfin_shell.dart';
++
++/// Stands in for the shell's player channel: records every call and lets the
++/// test push player events (the JSON the shell forwards, decoded).
++class FakeAmlChannel implements AmlPlayerChannel {
++  final List<(String, Map<String, Object?>)> calls = [];
++  final StreamController<Map<String, Object?>> _events =
++      StreamController<Map<String, Object?>>.broadcast();
++
++  /// Thrown by the next call of that method, once.
++  final Map<String, Object> failNext = {};
++
++  void emit(Map<String, Object?> event) => _events.add(event);
++
++  void emitJson(String line) =>
++      emit((jsonDecode(line) as Map).cast<String, Object?>());
++
++  List<String> get methods => [for (final c in calls) c.$1];
++
++  /// Each call as "method {json args}", for comparing whole sequences.
++  List<String> get log => [
++    for (final c in calls) c.$2.isEmpty ? c.$1 : '${c.$1} ${jsonEncode(c.$2)}',
++  ];
++
++  Map<String, Object?> lastArgs(String method) =>
++      calls.lastWhere((c) => c.$1 == method).$2;
++
++  Future<void> _record(String method, [Map<String, Object?> args = const {}]) async {
++    calls.add((method, args));
++    final f = failNext.remove(method);
++    if (f != null) throw f;
++  }
++
++  @override
++  Stream<Map<String, Object?>> get events => _events.stream;
++
++  @override
++  Future<void> open(
++    String url, {
++    Map<String, String>? headers,
++    int startMs = 0,
++    Map<String, Object?>? options,
++  }) => _record('open', {
++    'url': url,
++    'headers': headers,
++    'startMs': startMs,
++    'options': options,
++  });
++
++  @override
++  Future<void> play() => _record('play');
++
++  @override
++  Future<void> pause() => _record('pause');
++
++  @override
++  Future<void> stop() => _record('stop');
++
++  @override
++  Future<void> seek(int ms) => _record('seek', {'ms': ms});
++
++  @override
++  Future<void> setAudioTrack(int streamIndex) =>
++      _record('setAudioTrack', {'index': streamIndex});
++
++  @override
++  Future<void> setSubtitleTrack(int streamIndex) =>
++      _record('setSubtitleTrack', {'index': streamIndex});
++
++  @override
++  Future<void> setVideoRect(Rect rect) => _record('setVideoRect', {
++    'x': rect.left.round(),
++    'y': rect.top.round(),
++    'w': rect.width.round(),
++    'h': rect.height.round(),
++  });
++
++  @override
++  Future<void> setSpeed(double speed) => _record('setSpeed', {'speed': speed});
++
++  @override
++  Future<void> setAudioDelay(int ms) => _record('setAudioDelay', {'ms': ms});
++
++  @override
++  Future<Map<String, Object?>> getState() async => const {};
++
++  @override
++  Future<void> dispose() => _record('dispose');
++
++  Future<void> close() => _events.close();
++}
++
++/// A clock the test moves by hand.
++class FakeStopwatch implements Stopwatch {
++  int ms = 0;
++
++  @override
++  int get elapsedMilliseconds => ms;
++
++  @override
++  int get elapsedMicroseconds => ms * 1000;
++
++  @override
++  Duration get elapsed => Duration(milliseconds: ms);
++
++  @override
++  int get elapsedTicks => elapsedMicroseconds;
++
++  @override
++  int get frequency => 1000000;
++
++  @override
++  bool get isRunning => true;
++
++  @override
++  void reset() => ms = 0;
++
++  @override
++  void start() {}
++
++  @override
++  void stop() {}
++}
++
++/// The events of an amlplay run, one decoded object per line
++/// (test/coreelec/fixtures, recorded in the build container with
++/// MAML_FAKE_HW=1).
++List<Map<String, Object?>> amlplayLog(String name) {
++  final f = File('test/coreelec/fixtures/$name');
++  return [
++    for (final line in f.readAsLinesSync())
++      if (line.trim().startsWith('{'))
++        (jsonDecode(line) as Map).cast<String, Object?>(),
++  ];
++}
+diff --git a/test/coreelec/fixtures/amlplay_dv_p7_fel.jsonl b/test/coreelec/fixtures/amlplay_dv_p7_fel.jsonl
+new file mode 100644
+index 000000000..746152d07
+--- /dev/null
++++ b/test/coreelec/fixtures/amlplay_dv_p7_fel.jsonl
+@@ -0,0 +1,27 @@
++{"type":"state","state":"opening"}
++{"type":"duration","ms":6016}
++{"type":"tracks","video":[{"index":0,"codec":"hevc","profile":"","language":"eng","title":"","width":1920,"height":1080,"default":true,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"audio":[{"index":1,"codec":"truehd","profile":"","language":"eng","title":"","channels":6,"channel_layout":"6 channels","sample_rate":48000,"default":true,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false},{"index":2,"codec":"eac3","profile":"","language":"eng","title":"Commentary","channels":6,"channel_layout":"6 channels","sample_rate":48000,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":true,"original":false,"dub":false},{"index":3,"codec":"dts","profile":"","language":"ger","title":"","channels":6,"channel_layout":"6 channels","sample_rate":48000,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false},{"index":4,"codec":"aac","profile":"","language":"fre","title":"","channels":2,"channel_layout":"2 channels","sample_rate":48000,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"subtitle":[{"index":5,"codec":"subrip","profile":"","language":"eng","title":"","width":0,"height":0,"bitmap":false,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false},{"index":6,"codec":"ass","profile":"","language":"eng","title":"Signs","width":0,"height":0,"bitmap":false,"default":false,"forced":true,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false},{"index":7,"codec":"hdmv_pgs_subtitle","profile":"","language":"fre","title":"Forced","width":0,"height":0,"bitmap":true,"default":false,"forced":true,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"selected":{"video":0,"audio":1,"subtitle":-1}}
++{"type":"video","stream":0,"codec":"hevc","profile":"Main 10","width":1920,"height":1080,"bit_depth":10,"frame_rate":23.97602398,"frame_rate_num":24000,"frame_rate_den":1001,"dv_profile":7,"dv_level":6,"rpu_present":true,"el_present":true,"bl_compat_id":6,"fel":true,"fel_source":"config","hdr_type":"dolby_vision","color_trc":"smpte2084","color_primaries":"bt2020"}
++{"type":"state","state":"buffering"}
++{"type":"position","ms":0,"buffered_ms":0}
++{"type":"output","audio_device":"stub","audio_format":"truehd-passthrough","decoder":"stub","display_mode":"2160p60hz","dv_inst_status":"stub","passthrough":true}
++{"type":"state","state":"playing"}
++{"type":"position","ms":0,"buffered_ms":5999}
++{"type":"position","ms":259,"buffered_ms":5999}
++{"type":"output","audio_device":"stub","audio_format":"truehd-passthrough","av_drift_ms":6.79,"decoder":"stub","display_mode":"2160p60hz","dv_inst_status":"stub","frames_dropped":0,"frames_late":0,"frames_released":1,"passthrough":true,"reanchors":1}
++{"type":"state","state":"paused"}
++{"type":"position","ms":532,"buffered_ms":5999}
++{"type":"state","state":"buffering"}
++{"type":"position","ms":2000,"buffered_ms":2000}
++{"type":"state","state":"paused"}
++{"type":"position","ms":2000,"buffered_ms":5999}
++{"type":"output","audio_device":"stub","audio_format":"truehd-passthrough","av_drift_ms":3.372,"decoder":"stub","display_mode":"2160p60hz","dv_inst_status":"stub","frames_dropped":0,"frames_late":0,"frames_released":13,"passthrough":true,"reanchors":2}
++{"type":"state","state":"playing"}
++{"type":"position","ms":2000,"buffered_ms":5999}
++{"type":"position","ms":2261,"buffered_ms":5999}
++{"type":"error","code":-1,"name":"invalid","message":"stream 2 is not a subtitle stream","recoverable":true}
++{"type":"position","ms":2532,"buffered_ms":5999}
++{"type":"output","audio_device":"stub","audio_format":"truehd-passthrough","av_drift_ms":6.122,"decoder":"stub","display_mode":"2160p60hz","dv_inst_status":"stub","frames_dropped":2,"frames_late":0,"frames_released":31,"passthrough":true,"reanchors":2}
++{"type":"position","ms":2799,"buffered_ms":5999}
++{"type":"position","ms":3059,"buffered_ms":5999}
++{"type":"state","state":"ended","reason":"stopped"}
+diff --git a/test/coreelec/fixtures/amlplay_text_subs.jsonl b/test/coreelec/fixtures/amlplay_text_subs.jsonl
+new file mode 100644
+index 000000000..1a5f55b2b
+--- /dev/null
++++ b/test/coreelec/fixtures/amlplay_text_subs.jsonl
+@@ -0,0 +1,59 @@
++{"type":"state","state":"opening"}
++{"type":"duration","ms":6021}
++{"type":"tracks","video":[{"index":0,"codec":"hevc","profile":"","language":"","title":"","width":1280,"height":720,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"audio":[{"index":1,"codec":"eac3","profile":"","language":"eng","title":"Surround","channels":6,"channel_layout":"6 channels","sample_rate":48000,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false},{"index":2,"codec":"aac","profile":"","language":"fre","title":"","channels":1,"channel_layout":"1 channels","sample_rate":48000,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"subtitle":[{"index":3,"codec":"subrip","profile":"","language":"eng","title":"","width":0,"height":0,"bitmap":false,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false},{"index":4,"codec":"ass","profile":"","language":"spa","title":"","width":0,"height":0,"bitmap":false,"default":false,"forced":true,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"selected":{"video":0,"audio":1,"subtitle":-1}}
++{"type":"video","stream":0,"codec":"hevc","profile":"Main 10","width":1280,"height":720,"bit_depth":10,"frame_rate":23.97602398,"frame_rate_num":24000,"frame_rate_den":1001,"dv_profile":0,"dv_level":0,"rpu_present":false,"el_present":false,"bl_compat_id":0,"fel":false,"fel_source":"config","hdr_type":"sdr","color_trc":"unknown","color_primaries":"unknown"}
++{"type":"state","state":"buffering"}
++{"type":"position","ms":0,"buffered_ms":0}
++{"type":"output","audio_device":"stub","audio_format":"eac3-passthrough","decoder":"stub","display_mode":"2160p60hz","dv_inst_status":"stub","passthrough":true}
++{"type":"state","state":"playing"}
++{"type":"position","ms":0,"buffered_ms":5979}
++{"type":"position","ms":262,"buffered_ms":5979}
++{"type":"state","state":"buffering"}
++{"type":"position","ms":305,"buffered_ms":305}
++{"type":"subtitle_text","stream":3,"start_ms":500,"end_ms":2000,"text":"First <i>line</i>","ass":false}
++{"type":"subtitle_text","stream":3,"start_ms":2500,"end_ms":4000,"text":"Second line","ass":false}
++{"type":"tracks","video":[{"index":0,"codec":"hevc","profile":"","language":"","title":"","width":1280,"height":720,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"audio":[{"index":1,"codec":"eac3","profile":"","language":"eng","title":"Surround","channels":6,"channel_layout":"6 channels","sample_rate":48000,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false},{"index":2,"codec":"aac","profile":"","language":"fre","title":"","channels":1,"channel_layout":"1 channels","sample_rate":48000,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"subtitle":[{"index":3,"codec":"subrip","profile":"","language":"eng","title":"","width":0,"height":0,"bitmap":false,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false},{"index":4,"codec":"ass","profile":"","language":"spa","title":"","width":0,"height":0,"bitmap":false,"default":false,"forced":true,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"selected":{"video":0,"audio":1,"subtitle":3}}
++{"type":"state","state":"playing"}
++{"type":"position","ms":283,"buffered_ms":5979}
++{"type":"output","audio_device":"stub","audio_format":"eac3-passthrough","av_drift_ms":0.165,"decoder":"stub","display_mode":"2160p60hz","dv_inst_status":"stub","frames_dropped":0,"frames_late":0,"frames_released":1,"passthrough":true,"reanchors":1}
++{"type":"position","ms":537,"buffered_ms":5979}
++{"type":"position","ms":801,"buffered_ms":5979}
++{"type":"output","audio_device":"stub","audio_format":"eac3-passthrough","av_drift_ms":2.624,"decoder":"stub","display_mode":"2160p60hz","dv_inst_status":"stub","frames_dropped":7,"frames_late":0,"frames_released":24,"passthrough":true,"reanchors":2}
++{"type":"position","ms":1061,"buffered_ms":5979}
++{"type":"position","ms":1330,"buffered_ms":5979}
++{"type":"position","ms":1597,"buffered_ms":5979}
++{"type":"position","ms":1853,"buffered_ms":5979}
++{"type":"output","audio_device":"stub","audio_format":"eac3-passthrough","av_drift_ms":2.451,"decoder":"stub","display_mode":"2160p60hz","dv_inst_status":"stub","frames_dropped":7,"frames_late":0,"frames_released":48,"passthrough":true,"reanchors":2}
++{"type":"subtitle_text","stream":4,"header":"[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"}
++{"type":"state","state":"buffering"}
++{"type":"position","ms":2105,"buffered_ms":2105}
++{"type":"subtitle_bitmap","stream":3,"start_ms":-1,"end_ms":-1,"x":0,"y":0,"width":0,"height":0,"canvas_width":0,"canvas_height":0,"part":0,"parts":0,"buffer":0}
++{"type":"tracks","video":[{"index":0,"codec":"hevc","profile":"","language":"","title":"","width":1280,"height":720,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"audio":[{"index":1,"codec":"eac3","profile":"","language":"eng","title":"Surround","channels":6,"channel_layout":"6 channels","sample_rate":48000,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false},{"index":2,"codec":"aac","profile":"","language":"fre","title":"","channels":1,"channel_layout":"1 channels","sample_rate":48000,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"subtitle":[{"index":3,"codec":"subrip","profile":"","language":"eng","title":"","width":0,"height":0,"bitmap":false,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false},{"index":4,"codec":"ass","profile":"","language":"spa","title":"","width":0,"height":0,"bitmap":false,"default":false,"forced":true,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"selected":{"video":0,"audio":1,"subtitle":4}}
++{"type":"subtitle_text","stream":4,"start_ms":1000,"end_ms":3000,"text":"0,0,Default,,0,0,0,,{\\i1}ASS cue{\\i0}","ass":true}
++{"type":"state","state":"playing"}
++{"type":"position","ms":2075,"buffered_ms":5979}
++{"type":"state","state":"buffering"}
++{"type":"position","ms":2147,"buffered_ms":2147}
++{"type":"tracks","video":[{"index":0,"codec":"hevc","profile":"","language":"","title":"","width":1280,"height":720,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"audio":[{"index":1,"codec":"eac3","profile":"","language":"eng","title":"Surround","channels":6,"channel_layout":"6 channels","sample_rate":48000,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false},{"index":2,"codec":"aac","profile":"","language":"fre","title":"","channels":1,"channel_layout":"1 channels","sample_rate":48000,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"subtitle":[{"index":3,"codec":"subrip","profile":"","language":"eng","title":"","width":0,"height":0,"bitmap":false,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false},{"index":4,"codec":"ass","profile":"","language":"spa","title":"","width":0,"height":0,"bitmap":false,"default":false,"forced":true,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"selected":{"video":0,"audio":2,"subtitle":4}}
++{"type":"subtitle_text","stream":4,"start_ms":1000,"end_ms":3000,"text":"0,0,Default,,0,0,0,,{\\i1}ASS cue{\\i0}","ass":true}
++{"type":"state","state":"playing"}
++{"type":"position","ms":2155,"buffered_ms":5995}
++{"type":"output","audio_device":"stub","audio_format":"aac-pcm","av_drift_ms":2.451,"decoder":"stub","display_mode":"2160p60hz","dv_inst_status":"stub","frames_dropped":7,"frames_late":0,"frames_released":48,"passthrough":false,"reanchors":2}
++{"type":"position","ms":2505,"buffered_ms":5995}
++{"type":"output","audio_device":"stub","audio_format":"aac-pcm","av_drift_ms":2.271,"decoder":"stub","display_mode":"2160p60hz","dv_inst_status":"stub","frames_dropped":108,"frames_late":0,"frames_released":71,"passthrough":false,"reanchors":4,"rect":[0,0,1920,1080]}
++{"type":"position","ms":2909,"buffered_ms":5964}
++{"type":"state","state":"buffering"}
++{"type":"position","ms":500,"buffered_ms":500}
++{"type":"subtitle_text","stream":4,"start_ms":1000,"end_ms":3000,"text":"0,0,Default,,0,0,0,,{\\i1}ASS cue{\\i0}","ass":true}
++{"type":"state","state":"playing"}
++{"type":"position","ms":500,"buffered_ms":5964}
++{"type":"position","ms":865,"buffered_ms":5964}
++{"type":"position","ms":1261,"buffered_ms":5964}
++{"type":"output","audio_device":"stub","audio_format":"aac-pcm","av_drift_ms":2.59,"decoder":"stub","display_mode":"2160p60hz","dv_inst_status":"stub","frames_dropped":119,"frames_late":0,"frames_released":105,"passthrough":false,"reanchors":5,"rect":[0,0,1920,1080]}
++{"type":"position","ms":1661,"buffered_ms":5964}
++{"type":"subtitle_bitmap","stream":4,"start_ms":-1,"end_ms":-1,"x":0,"y":0,"width":0,"height":0,"canvas_width":0,"canvas_height":0,"part":0,"parts":0,"buffer":0}
++{"type":"tracks","video":[{"index":0,"codec":"hevc","profile":"","language":"","title":"","width":1280,"height":720,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"audio":[{"index":1,"codec":"eac3","profile":"","language":"eng","title":"Surround","channels":6,"channel_layout":"6 channels","sample_rate":48000,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false},{"index":2,"codec":"aac","profile":"","language":"fre","title":"","channels":1,"channel_layout":"1 channels","sample_rate":48000,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"subtitle":[{"index":3,"codec":"subrip","profile":"","language":"eng","title":"","width":0,"height":0,"bitmap":false,"default":false,"forced":false,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false},{"index":4,"codec":"ass","profile":"","language":"spa","title":"","width":0,"height":0,"bitmap":false,"default":false,"forced":true,"hearing_impaired":false,"visual_impaired":false,"commentary":false,"original":false,"dub":false}],"selected":{"video":0,"audio":2,"subtitle":-1}}
++{"type":"position","ms":2072,"buffered_ms":5964}
++{"type":"position","ms":2451,"buffered_ms":5964}
++{"type":"position","ms":2859,"buffered_ms":5964}
++{"type":"state","state":"ended","reason":"stopped"}

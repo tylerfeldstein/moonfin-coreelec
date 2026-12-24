@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Moonfin for CoreELEC <moonfin-coreelec@localhost>
+Date: Thu, 10 Dec 2026 12:37:57 -0500
+Subject: [PATCH 11/13] coreelec: each picture subtitle has its own texture
+
+The player sends PGS, DVB and DVD cues seconds before they are due. The
+shell put them all in one texture, so the next line showed early, squeezed
+into the box of the line before it. The shell now fills its textures in
+turn. A cue whose texture came round again is dropped, and the overlay
+draws every part it is given.
+---
+ lib/playback/aml_subtitle_timeline.dart       | 17 +++++++++++
+ lib/ui/widgets/aml_subtitle_overlay.dart      |  6 ----
+ test/coreelec/aml_subtitle_overlay_test.dart  | 28 -------------------
+ .../coreelec/amlogic_player_backend_test.dart | 20 +++++++++++++
+ 4 files changed, 37 insertions(+), 34 deletions(-)
+
+diff --git a/lib/playback/aml_subtitle_timeline.dart b/lib/playback/aml_subtitle_timeline.dart
+index 759c07980..f76928089 100644
+--- a/lib/playback/aml_subtitle_timeline.dart
++++ b/lib/playback/aml_subtitle_timeline.dart
+@@ -166,6 +166,7 @@ class AmlSubtitleTimeline {
+       _insertGroup(_BitmapGroup(start, endMs, const <AmlSubtitleBitmap>[]));
+       return;
+     }
++    _forgetTexture(bitmap.textureId);
+     if (part == 0 || _pendingStart != start) {
+       _pendingStart = start;
+       _pendingEnd = endMs;
+@@ -182,6 +183,22 @@ class AmlSubtitleTimeline {
+     }
+   }
+ 
++  /// The shell fills its textures in turn, so a texture that comes round
++  /// again no longer holds the older cue's picture. That cue then shows
++  /// nothing, and still ends the one before it.
++  void _forgetTexture(int textureId) {
++    for (var i = 0; i < _bitmaps.length; i++) {
++      final g = _bitmaps[i];
++      if (g.parts.any((p) => p.textureId == textureId)) {
++        _bitmaps[i] = _BitmapGroup(
++          g.startMs,
++          g.endMs,
++          const <AmlSubtitleBitmap>[],
++        );
++      }
++    }
++  }
++
+   void _insertGroup(_BitmapGroup g) {
+     _bitmaps.removeWhere((b) => b.startMs == g.startMs);
+     final at = _bitmaps.indexWhere((b) => b.startMs > g.startMs);
+diff --git a/lib/ui/widgets/aml_subtitle_overlay.dart b/lib/ui/widgets/aml_subtitle_overlay.dart
+index 39d990f3d..41b47fc6d 100644
+--- a/lib/ui/widgets/aml_subtitle_overlay.dart
++++ b/lib/ui/widgets/aml_subtitle_overlay.dart
+@@ -74,13 +74,7 @@ class AmlSubtitleOverlay extends StatelessWidget {
+         backend.videoInfo.value,
+         frame.bitmaps.first.canvas,
+       );
+-      // One texture holds one picture. If the shell gave several parts the
+-      // same texture, only the last part's pixels are in it.
+-      final byTexture = <int, AmlSubtitleBitmap>{};
+       for (final b in frame.bitmaps) {
+-        byTexture[b.textureId] = b;
+-      }
+-      for (final b in byTexture.values) {
+         children.add(
+           Positioned.fromRect(
+             rect: placeBitmap(b, video, backend.videoInfo.value),
+diff --git a/test/coreelec/aml_subtitle_overlay_test.dart b/test/coreelec/aml_subtitle_overlay_test.dart
+index 4a14479ca..88b466ec6 100644
+--- a/test/coreelec/aml_subtitle_overlay_test.dart
++++ b/test/coreelec/aml_subtitle_overlay_test.dart
+@@ -171,34 +171,6 @@ void main() {
+     expect(find.byType(Texture), findsNothing);
+   });
+ 
+-  testWidgets('parts sharing one texture draw it once', (tester) async {
+-    tester.view.physicalSize = const Size(1920, 1080);
+-    tester.view.devicePixelRatio = 1;
+-    addTearDown(tester.view.reset);
+-    await tester.runAsync(() async {
+-      await backend.play(const <String, dynamic>{'url': 'http://x/'});
+-      for (final e in amlplayLog('amlplay_dv_p7_fel.jsonl').take(4)) {
+-        channel.emit(e);
+-      }
+-      await Future<void>.delayed(Duration.zero);
+-      await backend.setSubtitleTrack(3);
+-      for (final part in [0, 1]) {
+-        channel.emit({
+-          'type': 'subtitle_bitmap', 'stream': 7, 'start_ms': 0, 'end_ms': 5000,
+-          'x': part * 900, 'y': 900, 'width': 400, 'height': 60,
+-          'canvas_width': 1920, 'canvas_height': 1080, 'part': part,
+-          'parts': 2, 'textureId': 5,
+-        });
+-      }
+-      channel.emit({'type': 'state', 'state': 'paused'});
+-      await Future<void>.delayed(Duration.zero);
+-    });
+-    await tester.pumpWidget(host(AmlSubtitleOverlay(backend: backend)));
+-    await seekTo(tester, 100);
+-    expect(find.byType(Texture), findsOneWidget);
+-    expect(tester.getRect(find.byType(Texture)).left, 900);
+-  });
+-
+   test('videoRect and placeBitmap', () {
+     expect(
+       AmlSubtitleOverlay.videoRect(const Size(1920, 1080), {'width': 3840, 'height': 2160}, Size.zero),
+diff --git a/test/coreelec/amlogic_player_backend_test.dart b/test/coreelec/amlogic_player_backend_test.dart
+index fbd2d666d..533c64c72 100644
+--- a/test/coreelec/amlogic_player_backend_test.dart
++++ b/test/coreelec/amlogic_player_backend_test.dart
+@@ -583,6 +583,26 @@ void main() {
+       expect((await at(2500)).bitmaps, isEmpty);
+     });
+ 
++    test('a cue read ahead leaves the one on screen alone', () async {
++      await openedPgs();
++      channel.emit(part(1000, 3000, 0, 1, 11, x: 100));
++      channel.emit(part(3000, 5000, 0, 1, 12, x: 700));
++      await _settle();
++      var b = (await at(1500)).bitmaps.single;
++      expect((b.textureId, b.rect.left), (11, 100));
++      b = (await at(3500)).bitmaps.single;
++      expect((b.textureId, b.rect.left), (12, 700));
++    });
++
++    test('a cue whose texture was filled again is not drawn', () async {
++      await openedPgs();
++      channel.emit(part(1000, 3000, 0, 1, 11));
++      channel.emit(part(9000, 9500, 0, 1, 11));
++      await _settle();
++      expect((await at(1500)).bitmaps, isEmpty);
++      expect((await at(9100)).bitmaps, hasLength(1));
++    });
++
+     test('a clear at -1 wipes at once; parts of another stream are ignored', () async {
+       await openedPgs();
+       channel.emit(part(1000, 5000, 0, 1, 11));

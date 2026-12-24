@@ -1,0 +1,4 @@
+# Copy this file to box.conf and put in the address of your box.
+BOX=root@192.168.1.50
+# Only if your key is not one that ssh offers by itself:
+#SSH_KEY=~/.ssh/id_ed25519

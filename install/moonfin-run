@@ -1,0 +1,41 @@
+#!/bin/sh
+# Started by moonfin.service. Runs Moonfin under flutter-pi; the log goes to the journal.
+R=$(cd "$(dirname "$0")/.." && pwd -P)
+export HOME=/storage
+export MOONFIN_PLATFORM=coreelec
+export MOONFIN_DATA_DIR=/storage/moonfin/data
+export MOONFIN_VERSION_FILE="$R/moonfin-version.json"
+export FLUTTERPI_RENDER_SIZE=1920x1080
+export FLUTTERPI_PRIMARY_BLEND=premultiplied
+export XCOMPOSEFILE="$R/app/Compose"
+# Your own settings, if any: docs/settings.md.
+[ -r /storage/moonfin/moonfin.env ] && { set -a; . /storage/moonfin/moonfin.env; set +a; }
+# As Kodi: the first start after a boot wakes the TV and takes the input; a restart of Moonfin alone does not.
+if [ -n "${RUNTIME_DIRECTORY:-}" ] && [ ! -e "$RUNTIME_DIRECTORY/started" ]; then
+  touch "$RUNTIME_DIRECTORY/started"
+  export MOONFIN_CEC_ACTIVATE_ON_START="${MOONFIN_CEC_ACTIVATE_ON_START:-1}"
+fi
+umask 077
+mkdir -p "$MOONFIN_DATA_DIR"
+
+# flutter-pi takes another mode when 2160p60 is not in the connector's list, and then draws in a quarter of the
+# picture. Right after an HDMI re-plug the list was once without it, so ask the kernel to probe again.
+C=$(ls -d /sys/class/drm/card*-HDMI-A-1 | head -n 1)
+# With no display at all (TV and receiver in standby) start at once: flutter-pi runs without one (patch 0013), so
+# HDMI-CEC and the remote's power key work, and it sets the mode once the display is there (patch 0012).
+i=0
+if [ "$(cat /sys/class/amhdmitx/amhdmitx0/hpd_state)" != 1 ]; then
+  echo "moonfin-run: no display connected (hpd 0): starting without one"
+else
+  until grep -qx 2160p60hz "$C/modes"; do
+    [ $i = 0 ] && echo "moonfin-run: no 2160p60hz yet: $(cat "$C/status"), modes $(tr '\n' ' ' < "$C/modes")"
+    [ $i -ge 30 ] && { echo "moonfin-run: still no 2160p60hz, starting anyway"; break; }
+    echo detect > "$C/status"
+    sleep 0.5; i=$((i + 1))
+  done
+fi
+[ $i = 0 ] || echo "moonfin-run: waited $i half seconds for the mode list"
+
+cd "$R/app" || exit 1
+"$R/bin/moonfin-hdmi-watch" "$$" /sys/class/amhdmitx/amhdmitx0 "$RUNTIME_DIRECTORY" &
+exec ./flutter-pi --release --videomode 3840x2160@60 --pixelformat ABGR8888 --pixel-ratio 1 "$R/app"

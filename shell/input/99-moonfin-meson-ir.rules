@@ -1,0 +1,6 @@
+# Moonfin: hand the IR receiver to flutter-pi's libinput while Moonfin runs.
+# CoreELEC's 98-eventlircd.rules sets LIBINPUT_IGNORE_DEVICE=1 on meson-ir so that only eventlircd reads it. This rule
+# sets it back to 0. moonfin-input.sh installs it in /run/udev/rules.d (tmpfs) on start and removes it on stop, so it
+# never outlives Moonfin and Kodi never sees IR twice. Applied by replaying udev "add" for the device, never "change"
+# ("change" rebuilds the properties and drops eventlircd_enable / eventlircd_evmap).
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="meson-ir", ENV{LIBINPUT_IGNORE_DEVICE}="0"

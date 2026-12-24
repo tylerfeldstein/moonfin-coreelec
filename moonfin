@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Moonfin on a CoreELEC box. The guide is README.md.
+#
+#   ./moonfin check             the box, this computer, and whether they fit together
+#   ./moonfin build             build Moonfin for the CoreELEC version the box runs
+#   ./moonfin build UPDATE.tar  the same from a CoreELEC update file, without a box
+#   ./moonfin install           put it on the box and start it in place of Kodi
+#   ./moonfin remove            take it off again; Kodi comes back
+#   ./moonfin log               follow Moonfin's log on the box
+#   ./moonfin test              the tests that run on this computer
+#
+#   ./moonfin kernel build      build the fixed kernel and drivers (optional: docs/kernel.md)
+#   ./moonfin kernel install    put them on the box
+#   ./moonfin kernel remove     back to CoreELEC's own
+set -euo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/lib.sh"
+
+need_docker() {
+  local arch
+  arch=$(docker info -f '{{.Architecture}}' 2>/dev/null) || die "Docker is not running"
+  case "$arch" in
+    aarch64|arm64) ;;
+    *) die "this Docker runs on $arch; the build needs ARM64 (an Apple silicon Mac or an ARM64 Linux machine)" ;;
+  esac
+}
+
+check() {
+  local info name arch kernel dt free mode addr run
+  need_docker
+  echo "Docker         ARM64, running"
+  info=$(box '. /etc/os-release
+    echo "$NAME $VERSION"
+    echo "$DISTRO_ARCH"
+    uname -r
+    echo "$(tr -d "\0" < /proc/device-tree/coreelec-dt-id)"
+    df -k /storage | awk "END{print int(\$4/1024)}"
+    if grep -qx 2160p60hz /sys/class/drm/card*-HDMI-A-1/modes; then echo yes; else echo no; fi
+    echo "$(sed -n "s/.*Source Physical Address.*: *//p" /sys/class/amhdmitx/amhdmitx0/edid)"
+    echo "moonfin $(systemctl is-active moonfin), kodi $(systemctl is-active kodi)"') ||
+    die "cannot reach ${BOX:-the box} over SSH with a key (README.md, step 1)"
+  { read -r name; read -r arch; read -r kernel; read -r dt; read -r free; read -r mode; read -r addr; read -r run; } <<<"$info"
+  echo "CoreELEC       $name ($arch), kernel $kernel"
+  echo "Box            $dt"
+  echo "Free space     $free MB on /storage"
+  echo "4K at 60 Hz    $mode"
+  echo "HDMI address   ${addr:-none (is the TV on?)}"
+  echo "Services       $run"
+  case "$arch" in Amlogic-no*) ;; *) die "this needs CoreELEC's Amlogic-no build; the box has $arch" ;; esac
+  case "$name" in *" 22."*) ;; *) die "this is made for CoreELEC 22" ;; esac
+  [ "$free" -ge 600 ] || die "at least 600 MB must be free on /storage"
+  [ "$mode" = yes ] || echo "Note: the TV does not offer 3840x2160 at 60 Hz right now, which Moonfin needs."
+  case "$dt" in *s905x5*am9*) ;; *) echo "Note: this has only been tried on the Ugoos AM9 Pro." ;; esac
+}
+
+build() {
+  need_docker
+  mkdir -p "$OUT"
+  docker inspect moonfin-build >/dev/null 2>&1 || "$ROOT/toolchain/setup-container.sh"
+  docker start moonfin-build >/dev/null
+  [ "$(docker exec moonfin-build cat /repo/versions.lock | cksum)" = "$(cksum < "$ROOT/versions.lock")" ] &&
+    docker exec moonfin-build test -d /out ||
+    die "the container moonfin-build belongs to another folder; remove it with: docker rm -f moonfin-build"
+  [ -f "$OUT/flutter/MANIFEST" ] || "$ROOT/toolchain/flutter/fetch.sh"
+  "$ROOT/toolchain/capture-sysroot.sh" "$@"
+  "$ROOT/toolchain/fetch-headers.sh"
+  "$ROOT/shell/build.sh"
+  echo "== player"
+  docker exec moonfin-build sh -c 'cmake --fresh -S /repo/player -B /build/player -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=/repo/toolchain/cmake/coreelec-aarch64.cmake >/dev/null && cmake --build /build/player'
+  "$ROOT/app/build.sh"
+  python3 "$ROOT/install/assemble.py"
+}
+
+run_tests() {
+  need_docker
+  "$ROOT/shell/test/unit/run.sh"
+  "$ROOT/shell/test/input_script_test.sh"
+  "$ROOT/shell/test/dart_test.sh"
+  "$ROOT/player/test/run.sh"
+}
+
+usage() { sed -n '4,14p' "$ROOT/moonfin" | sed 's/^# \{0,1\}//'; exit "$1"; }
+
+case "${1:-}" in
+  check) check ;;
+  build) shift; build "$@" ;;
+  install) "$ROOT/install/install.sh" ;;
+  remove) "$ROOT/install/install.sh" --remove ;;
+  log) box 'journalctl -u moonfin -n 100 -f' ;;
+  test) run_tests ;;
+  kernel)
+    case "${2:-}" in
+      build) need_docker; "$ROOT/kernel/build.sh" ;;
+      install) "$ROOT/kernel/install.sh" ;;
+      remove) "$ROOT/kernel/install.sh" --remove ;;
+      *) usage 1 ;;
+    esac ;;
+  ''|-h|--help|help) usage 0 ;;
+  *) usage 1 ;;
+esac

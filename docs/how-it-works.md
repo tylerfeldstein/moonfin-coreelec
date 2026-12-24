@@ -1,0 +1,55 @@
+# How it works
+
+Moonfin is written with Flutter, and on Linux it expects a desktop: a window system, a media player library, and services for files and passwords. CoreELEC has none of these. This repository puts something in the place of each.
+
+```text
+   Moonfin (Flutter)                          app/patches
+      |  menus, controls, subtitles     |  "play this", "pause", ...
+      v                                 v
+   flutter-pi                        libmoonfin_aml
+   shell/patches, shell/plugin       player/
+      |                                 |
+      |  graphics layer                 |  video layer, sound
+      v                                 v
+   the Amlogic display and decoder drivers in CoreELEC's kernel
+      |
+      v
+   HDMI
+```
+
+## The parts
+
+**[flutter-pi](https://github.com/ardera/flutter-pi)** runs a Flutter app without a window system. It draws with the graphics chip and hands the picture to the display driver. The patches in [shell/patches](../shell/patches) let it draw at 1920x1080 on a 3840x2160 screen, keep the layer see-through so that the film shows below the controls, and cope with a TV that goes away and comes back.
+
+**The plugins** in [shell/plugin](../shell/plugin) are compiled into flutter-pi. One handles the remote's keys, one talks HDMI-CEC through CoreELEC's libcec, and one connects Moonfin to the player.
+
+**The player** in [player](../player) is a library of its own, with a small command line program, `amlplay`, for testing. It reads the file with CoreELEC's FFmpeg, gives the compressed video to the box's decoder, and sends sound to the HDMI output. It also sets the TV's refresh rate and picture format, and keeps picture and sound together. A few parts were adapted from Kodi's Amlogic player, and the files say which.
+
+**The patches for Moonfin** in [app/patches](../app/patches) tell it that it runs on a CoreELEC box. They connect its player screen to the library, describe to the server what the box can play, and turn off what can't work here. Each patch begins with what it does and why.
+
+**The start-up files** are in [install](../install). `moonfin.service` starts `moonfin-run`, which waits for the TV to offer its 4K mode and then starts flutter-pi. `moonfin-hdmi-watch` runs beside it and helps when the TV or receiver does not lock on to the signal.
+
+## The build
+
+`./moonfin build` runs these in turn:
+
+| Step | What it does |
+|---|---|
+| [toolchain/setup-container.sh](../toolchain/setup-container.sh) | Makes the Debian container `moonfin-build`, the first time |
+| [toolchain/flutter/fetch.sh](../toolchain/flutter/fetch.sh) | Downloads Flutter, and the engine that ardera/flutter-ci builds for flutter-pi |
+| [toolchain/capture-sysroot.sh](../toolchain/capture-sysroot.sh) | Copies the libraries from the box, or takes them from an update file |
+| [toolchain/fetch-headers.sh](../toolchain/fetch-headers.sh) | Adds the matching headers. CoreELEC's own recipes, at the commit your version was built from, say which |
+| [shell/build.sh](../shell/build.sh) | Builds flutter-pi with the patches and plugins |
+| [player](../player/CMakeLists.txt) | Builds the player and its tests |
+| [app/build.sh](../app/build.sh) | Fetches Moonfin, applies the patches, runs their tests, and builds the app |
+| [install/assemble.py](../install/assemble.py) | Puts it all in `build/release`, with a list of checksums |
+
+The versions of everything that is downloaded are fixed in [versions.lock](../versions.lock). Only what belongs to CoreELEC follows your box.
+
+## Why there is no download
+
+The finished program is linked to the libraries of one CoreELEC version, so a separate download would be needed for each, and for every nightly. The build also uses files that belong to Amlogic and Arm. CoreELEC may give them to you, but I can't pass them on.
+
+## The sleep and wake cycle
+
+The box's power button reaches the HDMI-CEC plugin. It asks the player to stop, so that the server gets your place in the film, turns the TV off, and puts the box to sleep. On waking it opens HDMI-CEC again, turns the TV on and takes the input. If the TV is off when the box starts, flutter-pi runs without a screen until there is one.

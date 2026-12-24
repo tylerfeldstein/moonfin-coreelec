@@ -1,0 +1,557 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Moonfin for CoreELEC <moonfin-coreelec@localhost>
+Date: Wed, 9 Dec 2026 18:52:20 -0500
+Subject: [PATCH 08/13] coreelec: draw the player's subtitles in Dart over the
+ video
+
+AmlSubtitleOverlay (lib/ui/widgets/aml_subtitle_overlay.dart) draws what
+AmlogicPlayerBackend.subtitleFrame holds, over the video hole.
+
+Text cues (SubRip, WebVTT, mov_text, ASS as text, and external files)
+use Moonfin's existing text view look: subtitleViewConfigurationFor with
+SubtitleStyle.forResolution, so size, colour, weight, background, outline,
+shadow, font, vertical offset and the separate HDR values all apply,
+bottom centred and scaled with the box as media_kit's text view scales
+them. There is no libass on the box, so ASS loses its own styling.
+
+Bitmap cues (PGS, DVB, DVD) are flutter-pi textures from the shell. Each
+part is placed on the picture: its canvas is mapped onto the video
+rectangle, the title's aspect fitted inside the box the way the player
+fits it on the video plane, so letterboxed titles and the smaller layouts
+place them right.
+
+AmlVideoSurface gains showSubtitles; the video player and the live TV
+player turn it on, the mini players do not.
+---
+ .../screens/livetv/live_tv_player_screen.dart |   2 +-
+ .../screens/playback/video_player_screen.dart |   4 +-
+ lib/ui/widgets/aml_subtitle_overlay.dart      | 192 ++++++++++++++
+ lib/ui/widgets/aml_video_surface.dart         |  12 +-
+ test/coreelec/aml_subtitle_overlay_test.dart  | 245 ++++++++++++++++++
+ 5 files changed, 451 insertions(+), 4 deletions(-)
+ create mode 100644 lib/ui/widgets/aml_subtitle_overlay.dart
+ create mode 100644 test/coreelec/aml_subtitle_overlay_test.dart
+
+diff --git a/lib/ui/screens/livetv/live_tv_player_screen.dart b/lib/ui/screens/livetv/live_tv_player_screen.dart
+index 00b3f2d88..cc995986f 100644
+--- a/lib/ui/screens/livetv/live_tv_player_screen.dart
++++ b/lib/ui/screens/livetv/live_tv_player_screen.dart
+@@ -2262,7 +2262,7 @@ class _LiveTvPlayerScreenState extends State<LiveTvPlayerScreen>
+     // CoreELEC: the hole libmoonfin_aml's video plane shows through; it
+     // follows the guide's resize animation frame by frame.
+     if (PlatformDetection.isCoreElec) {
+-      return const AmlVideoSurface();
++      return const AmlVideoSurface(showSubtitles: true);
+     }
+     if (PlatformDetection.isApple || PlatformDetection.isAppleTV) {
+       return const AetherVideoView();
+diff --git a/lib/ui/screens/playback/video_player_screen.dart b/lib/ui/screens/playback/video_player_screen.dart
+index fa4e20c5b..4db66ddb6 100644
+--- a/lib/ui/screens/playback/video_player_screen.dart
++++ b/lib/ui/screens/playback/video_player_screen.dart
+@@ -4737,7 +4737,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
+     if (PlatformDetection.isCoreElec) {
+       return Positioned.fill(
+         bottom: _pictureBottomInset,
+-        child: AmlVideoSurface(key: _videoSurfaceKey),
++        // The player's text and bitmap subtitles are drawn in Dart over
++        // the picture, with the subtitle settings.
++        child: AmlVideoSurface(key: _videoSurfaceKey, showSubtitles: true),
+       );
+     }
+ 
+diff --git a/lib/ui/widgets/aml_subtitle_overlay.dart b/lib/ui/widgets/aml_subtitle_overlay.dart
+new file mode 100644
+index 000000000..39d990f3d
+--- /dev/null
++++ b/lib/ui/widgets/aml_subtitle_overlay.dart
+@@ -0,0 +1,192 @@
++import 'dart:math' as math;
++
++import 'package:flutter/material.dart';
++import 'package:get_it/get_it.dart';
++import 'package:media_kit_video/media_kit_video.dart'
++    show SubtitleViewConfiguration;
++import 'package:playback_core/playback_core.dart';
++
++import '../../playback/aml_subtitle_timeline.dart';
++import '../../playback/amlogic_player_backend.dart';
++import '../../playback/subtitle_style.dart';
++import '../../playback/subtitle_view_config.dart';
++import '../../preference/user_preferences.dart';
++
++/// The subtitles of libmoonfin_aml on CoreELEC, drawn by Flutter over the
++/// video hole.
++///
++/// Text cues are drawn the way media_kit's text view draws mpv's on every
++/// other Linux and Android build: Moonfin's SubtitleViewConfiguration from
++/// the subtitle settings (subtitleViewConfigurationFor with
++/// SubtitleStyle.forResolution: size, colour, weight, background, outline,
++/// shadow, font, vertical offset, the separate HDR values), bottom centred,
++/// and scaled with the box as media_kit scales them (square root of the area
++/// against 1920x1080).
++///
++/// Bitmap cues (PGS, DVB, DVD) are flutter-pi textures the shell fills from
++/// the player's RGBA buffers. Each part is placed on the picture: the canvas
++/// (the stream's video size) is mapped onto the video rectangle, the title's
++/// aspect fitted inside this box as the player fits it on the video plane.
++class AmlSubtitleOverlay extends StatelessWidget {
++  const AmlSubtitleOverlay({
++    super.key,
++    required this.backend,
++    this.configuration,
++  });
++
++  final AmlogicPlayerBackend backend;
++
++  /// The text look. Defaults to Moonfin's, from the settings and the title
++  /// playing (its HDR flag picks the HDR subtitle values).
++  final SubtitleViewConfiguration Function(BuildContext context)?
++  configuration;
++
++  /// media_kit's reference size for scaling text with the view.
++  static const Size referenceSize = Size(1920, 1080);
++
++  @override
++  Widget build(BuildContext context) {
++    return IgnorePointer(
++      child: ListenableBuilder(
++        listenable: Listenable.merge([
++          backend.subtitleFrame,
++          backend.subtitleStyleRevision,
++          backend.videoInfo,
++        ]),
++        builder: (context, _) {
++          final frame = backend.subtitleFrame.value;
++          if (frame.isEmpty) return const SizedBox.shrink();
++          return LayoutBuilder(
++            builder: (context, constraints) =>
++                _build(context, frame, constraints.biggest),
++          );
++        },
++      ),
++    );
++  }
++
++  Widget _build(BuildContext context, AmlSubtitleFrame frame, Size box) {
++    final children = <Widget>[];
++
++    if (frame.bitmaps.isNotEmpty) {
++      final video = videoRect(
++        box,
++        backend.videoInfo.value,
++        frame.bitmaps.first.canvas,
++      );
++      // One texture holds one picture. If the shell gave several parts the
++      // same texture, only the last part's pixels are in it.
++      final byTexture = <int, AmlSubtitleBitmap>{};
++      for (final b in frame.bitmaps) {
++        byTexture[b.textureId] = b;
++      }
++      for (final b in byTexture.values) {
++        children.add(
++          Positioned.fromRect(
++            rect: placeBitmap(b, video, backend.videoInfo.value),
++            child: Texture(
++              textureId: b.textureId,
++              filterQuality: FilterQuality.medium,
++            ),
++          ),
++        );
++      }
++    }
++
++    if (frame.lines.isNotEmpty) {
++      final config = (configuration ?? defaultConfiguration)(context);
++      if (config.visible) {
++        final scale = math.sqrt(
++          ((box.width * box.height) /
++                  (referenceSize.width * referenceSize.height))
++              .clamp(0.0, 1.0),
++        );
++        children.add(
++          Positioned.fill(
++            child: Padding(
++              padding: config.padding,
++              child: Align(
++                alignment: Alignment.bottomCenter,
++                child: Text(
++                  frame.lines.join('\n'),
++                  style: config.style,
++                  textAlign: config.textAlign,
++                  textScaler:
++                      config.textScaler ?? TextScaler.linear(scale),
++                ),
++              ),
++            ),
++          ),
++        );
++      }
++    }
++    return Stack(fit: StackFit.expand, children: children);
++  }
++
++  /// Moonfin's text view configuration for what is playing, as the media_kit
++  /// path builds it (subtitle_view_config.dart), always visible: ASS has no
++  /// libass on the box and is drawn as text here.
++  static SubtitleViewConfiguration defaultConfiguration(BuildContext context) {
++    final getIt = GetIt.instance;
++    if (!getIt.isRegistered<UserPreferences>()) {
++      return const SubtitleViewConfiguration();
++    }
++    final resolution = getIt.isRegistered<PlaybackManager>()
++        ? getIt<PlaybackManager>().currentResolution
++        : null;
++    return subtitleViewConfigurationFor(
++      SubtitleStyle.forResolution(getIt<UserPreferences>(), resolution),
++      screenHeight: MediaQuery.sizeOf(context).height,
++    );
++  }
++
++  /// Where the picture is inside [box]: the title's aspect (the player's
++  /// video record, else the subtitle canvas) fitted and centred, as the
++  /// player fits it inside the rectangle it was given.
++  static Rect videoRect(Size box, Map<String, Object?>? video, Size canvas) {
++    final w = (video?['width'] as num?)?.toDouble() ?? 0;
++    final h = (video?['height'] as num?)?.toDouble() ?? 0;
++    final aspect = w > 0 && h > 0
++        ? w / h
++        : canvas.width > 0 && canvas.height > 0
++        ? canvas.width / canvas.height
++        : 0.0;
++    final whole = Offset.zero & box;
++    if (aspect <= 0 || box.isEmpty) return whole;
++    var fw = box.width;
++    var fh = fw / aspect;
++    if (fh > box.height) {
++      fh = box.height;
++      fw = fh * aspect;
++    }
++    return Rect.fromLTWH(
++      (box.width - fw) / 2,
++      (box.height - fh) / 2,
++      fw,
++      fh,
++    );
++  }
++
++  /// [b]'s rectangle on [video]: its canvas (or the video size when the
++  /// stream gave none) stretched over the picture.
++  static Rect placeBitmap(
++    AmlSubtitleBitmap b,
++    Rect video,
++    Map<String, Object?>? info,
++  ) {
++    var canvas = b.canvas;
++    if (canvas.width <= 0 || canvas.height <= 0) {
++      final w = (info?['width'] as num?)?.toDouble() ?? 0;
++      final h = (info?['height'] as num?)?.toDouble() ?? 0;
++      canvas = w > 0 && h > 0 ? Size(w, h) : video.size;
++    }
++    final sx = video.width / canvas.width;
++    final sy = video.height / canvas.height;
++    return Rect.fromLTWH(
++      video.left + b.rect.left * sx,
++      video.top + b.rect.top * sy,
++      b.rect.width * sx,
++      b.rect.height * sy,
++    );
++  }
++}
+diff --git a/lib/ui/widgets/aml_video_surface.dart b/lib/ui/widgets/aml_video_surface.dart
+index 8dc66d31a..f58b452c4 100644
+--- a/lib/ui/widgets/aml_video_surface.dart
++++ b/lib/ui/widgets/aml_video_surface.dart
+@@ -8,6 +8,7 @@ import 'package:get_it/get_it.dart';
+ import 'package:moonfin_shell/moonfin_shell.dart';
+ 
+ import '../../playback/amlogic_player_backend.dart';
++import 'aml_subtitle_overlay.dart';
+ 
+ /// Receives the video rectangle in output pixels.
+ typedef AmlVideoRectSink = void Function(Rect outputRect);
+@@ -42,6 +43,7 @@ class AmlVideoSurface extends StatelessWidget {
+     this.sink,
+     this.outputSize,
+     this.subtitles,
++    this.showSubtitles = false,
+   });
+ 
+   /// Defaults to the registered AmlogicPlayerBackend.
+@@ -54,9 +56,13 @@ class AmlVideoSurface extends StatelessWidget {
+   /// render size.
+   final Size? outputSize;
+ 
+-  /// Drawn over the hole, in the same box (the subtitle overlay).
++  /// Drawn over the hole, in the same box. Replaces [showSubtitles].
+   final Widget? subtitles;
+ 
++  /// Draws the player's subtitles over the picture (AmlSubtitleOverlay).
++  /// The player screens turn it on; the mini players leave it off.
++  final bool showSubtitles;
++
+   @override
+   Widget build(BuildContext context) {
+     final b =
+@@ -72,7 +78,9 @@ class AmlVideoSurface extends StatelessWidget {
+       sink: target,
+       onTakeOver: sink == null ? b?.invalidateVideoRect : null,
+     );
+-    final overlay = subtitles;
++    final overlay =
++        subtitles ??
++        (showSubtitles && b != null ? AmlSubtitleOverlay(backend: b) : null);
+     if (overlay == null) return hole;
+     return Stack(
+       fit: StackFit.expand,
+diff --git a/test/coreelec/aml_subtitle_overlay_test.dart b/test/coreelec/aml_subtitle_overlay_test.dart
+new file mode 100644
+index 000000000..4a14479ca
+--- /dev/null
++++ b/test/coreelec/aml_subtitle_overlay_test.dart
+@@ -0,0 +1,245 @@
++import 'package:flutter/foundation.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:get_it/get_it.dart';
++import 'package:jellyfin_preference/jellyfin_preference.dart';
++import 'package:media_kit_video/media_kit_video.dart'
++    show SubtitleViewConfiguration;
++import 'package:moonfin/playback/aml_subtitle_timeline.dart';
++import 'package:moonfin/playback/amlogic_player_backend.dart';
++import 'package:moonfin/preference/user_preferences.dart';
++import 'package:moonfin/ui/widgets/aml_subtitle_overlay.dart';
++import 'package:moonfin/ui/widgets/aml_video_surface.dart';
++import 'package:moonfin/util/platform_detection.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++
++import 'fake_aml_channel.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  late FakeAmlChannel channel;
++  late AmlogicPlayerBackend backend;
++  late UserPreferences prefs;
++
++  setUp(() async {
++    SharedPreferences.setMockInitialValues(<String, Object>{});
++    final store = PreferenceStore();
++    await store.init();
++    prefs = UserPreferences(store);
++    channel = FakeAmlChannel();
++    backend = AmlogicPlayerBackend(prefs, channel: channel);
++  });
++  tearDown(() async {
++    backend.dispose();
++    await channel.close();
++    await GetIt.instance.reset();
++  });
++
++  /// Opens the recorded text-subtitle clip and selects [ordinal].
++  Future<void> openText(WidgetTester tester, int ordinal) async {
++    await tester.runAsync(() async {
++      await backend.play(const <String, dynamic>{'url': 'http://x/'});
++      final log = amlplayLog('amlplay_text_subs.jsonl');
++      for (final e in log.takeWhile((e) => e['type'] != 'video')) {
++        channel.emit(e);
++      }
++      await Future<void>.delayed(Duration.zero);
++      await backend.setSubtitleTrack(ordinal);
++      for (final e in log.where((e) => e['type'] == 'subtitle_text')) {
++        channel.emit(e);
++      }
++      channel.emit({'type': 'state', 'state': 'paused'});
++      await Future<void>.delayed(Duration.zero);
++    });
++  }
++
++  Future<void> seekTo(WidgetTester tester, int ms) async {
++    await tester.runAsync(() async {
++      channel.emit({'type': 'position', 'ms': ms, 'buffered_ms': 6000});
++      await Future<void>.delayed(Duration.zero);
++    });
++    await tester.pump();
++  }
++
++  Widget host(Widget child, {Size size = const Size(1920, 1080)}) =>
++      MaterialApp(
++        home: Center(
++          child: SizedBox(width: size.width, height: size.height, child: child),
++        ),
++      );
++
++  testWidgets('text cues show at their time with the configured look', (
++    tester,
++  ) async {
++    tester.view.physicalSize = const Size(1920, 1080);
++    tester.view.devicePixelRatio = 1;
++    addTearDown(tester.view.reset);
++    await openText(tester, 1);
++    const style = TextStyle(fontSize: 40, color: Color(0xFFFFFF00));
++    await tester.pumpWidget(
++      host(
++        AmlSubtitleOverlay(
++          backend: backend,
++          configuration: (_) => const SubtitleViewConfiguration(
++            style: style,
++            padding: EdgeInsets.only(bottom: 60),
++          ),
++        ),
++      ),
++    );
++    expect(find.byType(Text), findsNothing);
++    await seekTo(tester, 600);
++    final text = tester.widget<Text>(find.text('First line'));
++    expect(text.style, style);
++    // Bottom centred, above the padding.
++    final r = tester.getRect(find.text('First line'));
++    expect(r.bottom, closeTo(1080 - 60, 0.5));
++    expect(r.center.dx, closeTo(960, 0.5));
++    await seekTo(tester, 2200);
++    expect(find.byType(Text), findsNothing);
++    await seekTo(tester, 3000);
++    expect(find.text('Second line'), findsOneWidget);
++  });
++
++  testWidgets('the default look comes from the subtitle settings', (tester) async {
++    // As on the box: Linux with MOONFIN_PLATFORM=coreelec, the TV layout.
++    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
++    PlatformDetection.debugSetCoreElec(true);
++    addTearDown(() => PlatformDetection.debugSetCoreElec(null));
++    tester.view.physicalSize = const Size(1920, 1080);
++    tester.view.devicePixelRatio = 1;
++    addTearDown(tester.view.reset);
++    GetIt.instance.registerSingleton<UserPreferences>(prefs);
++    await tester.runAsync(() async {
++      await prefs.set(UserPreferences.subtitlesTextColor, 0xFF00FF00);
++      await prefs.set(UserPreferences.subtitlesTextSize, 36.0);
++    });
++    await openText(tester, 2); // the ASS track, drawn as text
++    await tester.pumpWidget(host(AmlSubtitleOverlay(backend: backend)));
++    await seekTo(tester, 1500);
++    final text = tester.widget<Text>(find.text('ASS cue'));
++    expect(text.style!.color, const Color(0xFF00FF00));
++    // Read before the check, since the binding asserts it is reset by the
++    // end of the test body.
++    final fontSize = text.style!.fontSize;
++    debugDefaultTargetPlatformOverride = null;
++    // subtitleViewConfigurationFor: (36 / 24) x 32 on a TV.
++    expect(fontSize, 48);
++  });
++
++  testWidgets('bitmap parts are placed on the picture inside the box', (
++    tester,
++  ) async {
++    tester.view.physicalSize = const Size(1920, 1080);
++    tester.view.devicePixelRatio = 1;
++    addTearDown(tester.view.reset);
++    await tester.runAsync(() async {
++      await backend.play(const <String, dynamic>{'url': 'http://x/'});
++      for (final e in amlplayLog('amlplay_dv_p7_fel.jsonl').take(4)) {
++        channel.emit(e);
++      }
++      // A 2.40:1 picture letterboxed in 16:9 (the video record decides).
++      channel.emit({'type': 'video', 'width': 1920, 'height': 800});
++      await Future<void>.delayed(Duration.zero);
++      await backend.setSubtitleTrack(3, isBitmapSubtitle: true);
++      for (final part in [0, 1]) {
++        channel.emit({
++          'type': 'subtitle_bitmap', 'stream': 7, 'start_ms': 1000,
++          'end_ms': 3000, 'x': part == 0 ? 100 : 1000, 'y': 700, 'width': 400,
++          'height': 60, 'canvas_width': 1920, 'canvas_height': 800,
++          'part': part, 'parts': 2, 'textureId': 20 + part,
++        });
++      }
++      channel.emit({'type': 'state', 'state': 'paused'});
++      await Future<void>.delayed(Duration.zero);
++    });
++    // A half-size box (the 960x540 hole of a smaller layout).
++    await tester.pumpWidget(
++      host(AmlSubtitleOverlay(backend: backend), size: const Size(960, 540)),
++    );
++    await seekTo(tester, 1500);
++    final textures = tester.widgetList<Texture>(find.byType(Texture)).toList();
++    expect([for (final t in textures) t.textureId], [20, 21]);
++    final box = tester.getRect(find.byType(AmlSubtitleOverlay));
++    // Picture: 960x400 centred, so 70 px bars; the canvas is halved onto it.
++    final first = tester.getRect(find.byType(Texture).first);
++    expect(first.left - box.left, closeTo(50, 0.01));
++    expect(first.top - box.top, closeTo(70 + 350, 0.01));
++    expect(first.size, const Size(200, 30));
++    await seekTo(tester, 3000);
++    expect(find.byType(Texture), findsNothing);
++  });
++
++  testWidgets('parts sharing one texture draw it once', (tester) async {
++    tester.view.physicalSize = const Size(1920, 1080);
++    tester.view.devicePixelRatio = 1;
++    addTearDown(tester.view.reset);
++    await tester.runAsync(() async {
++      await backend.play(const <String, dynamic>{'url': 'http://x/'});
++      for (final e in amlplayLog('amlplay_dv_p7_fel.jsonl').take(4)) {
++        channel.emit(e);
++      }
++      await Future<void>.delayed(Duration.zero);
++      await backend.setSubtitleTrack(3);
++      for (final part in [0, 1]) {
++        channel.emit({
++          'type': 'subtitle_bitmap', 'stream': 7, 'start_ms': 0, 'end_ms': 5000,
++          'x': part * 900, 'y': 900, 'width': 400, 'height': 60,
++          'canvas_width': 1920, 'canvas_height': 1080, 'part': part,
++          'parts': 2, 'textureId': 5,
++        });
++      }
++      channel.emit({'type': 'state', 'state': 'paused'});
++      await Future<void>.delayed(Duration.zero);
++    });
++    await tester.pumpWidget(host(AmlSubtitleOverlay(backend: backend)));
++    await seekTo(tester, 100);
++    expect(find.byType(Texture), findsOneWidget);
++    expect(tester.getRect(find.byType(Texture)).left, 900);
++  });
++
++  test('videoRect and placeBitmap', () {
++    expect(
++      AmlSubtitleOverlay.videoRect(const Size(1920, 1080), {'width': 3840, 'height': 2160}, Size.zero),
++      const Rect.fromLTWH(0, 0, 1920, 1080),
++    );
++    // No video record: the canvas aspect; nothing at all: the whole box.
++    expect(
++      AmlSubtitleOverlay.videoRect(const Size(1920, 1080), null, const Size(720, 576)),
++      const Rect.fromLTWH(285, 0, 1350, 1080),
++    );
++    expect(
++      AmlSubtitleOverlay.videoRect(const Size(800, 600), null, Size.zero),
++      const Rect.fromLTWH(0, 0, 800, 600),
++    );
++    // A DVD canvas of 720x576 on a full HD picture.
++    expect(
++      AmlSubtitleOverlay.placeBitmap(
++        const AmlSubtitleBitmap(
++          textureId: 1,
++          rect: Rect.fromLTWH(72, 500, 576, 40),
++          canvas: Size(720, 576),
++        ),
++        const Rect.fromLTWH(0, 0, 1920, 1080),
++        null,
++      ),
++      const Rect.fromLTWH(192, 937.5, 1536, 75),
++    );
++  });
++
++  testWidgets('the surface with showSubtitles stacks the overlay over the hole', (
++    tester,
++  ) async {
++    tester.view.physicalSize = const Size(1920, 1080);
++    tester.view.devicePixelRatio = 1;
++    addTearDown(tester.view.reset);
++    await tester.pumpWidget(
++      host(AmlVideoSurface(backend: backend, showSubtitles: true, outputSize: const Size(3840, 2160))),
++    );
++    expect(find.byType(AmlSubtitleOverlay), findsOneWidget);
++    expect(find.byType(AmlVideoHole), findsOneWidget);
++    await tester.pumpWidget(host(AmlVideoSurface(backend: backend)));
++    expect(find.byType(AmlSubtitleOverlay), findsNothing);
++  });
++}

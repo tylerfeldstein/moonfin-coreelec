@@ -1,0 +1,86 @@
+#!/bin/sh
+# The driver may keep HPD high and expose EDID while emitting no video (VIC 0).
+# Give the native hotplug redraws time to recover, then let systemd restart Moonfin.
+#
+# The receiver may also fail to lock on to a 4K 50/60 signal it was sent while it was still starting (a
+# blue screen after a wake; it saw the clock but none of the three channels). It then stays that way until the output is
+# set up again. So in the first 30 seconds of a connection its own status is read, and if it has no lock the driver's
+# replug switch makes Moonfin set the mode again. After that nothing is read, so playback is never touched.
+pid=$1
+tx=$2
+attempted=${3:?Moonfin runtime directory is required}/hdmi-recovery-attempted
+no_video=0
+disconnected=0
+connected=0
+unlocked=0
+replugs=0
+
+# The receiver's SCDC status flags (0x40): bit 0 clock, bits 1 to 3 the three channels locked. The driver answers in
+# the kernel log. True only for a receiver that answers with a clock and no channel.
+receiver_unlocked() {
+    printf rs40 > "$tx/debug" || return 1
+    sleep 0.2
+    [ "$(dmesg | sed -n 's/.*scdc rd 0x40 //p' | tail -n 1)" = 0x1 ]
+}
+
+while sleep 1 && kill -0 "$pid" 2>/dev/null; do
+    hpd=$(cat "$tx/hpd_state")
+    if [ "$hpd" = 0 ]; then
+        no_video=0
+        connected=0
+        unlocked=0
+        replugs=0
+        disconnected=$((disconnected + 1))
+        if [ "$disconnected" -eq 12 ]; then
+            rm -f "$attempted"
+        fi
+        continue
+    fi
+    disconnected=0
+
+    # The DRM connector status can stay cached as disconnected after HPD returns.
+    if [ "$hpd" != 1 ]; then
+        no_video=0
+        continue
+    fi
+    IFS= read -r video < "$tx/config" || video=
+    case "$video" in
+        'VIC: 0 (null)')
+            no_video=$((no_video + 1))
+            if [ "$no_video" -eq 12 ] && [ ! -e "$attempted" ]; then
+                touch "$attempted" || exit 1
+                echo 'moonfin-hdmi-watch: HDMI connected with no video for 12 seconds; restarting Moonfin'
+                kill -TERM "$pid"
+                exit
+            fi
+            ;;
+        'VIC: '[1-9]*)
+            no_video=0
+            if [ -e "$attempted" ]; then
+                rm -f "$attempted"
+            fi
+            connected=$((connected + 1))
+            case "$video" in *2160p50*|*2160p60*) ;; *) continue ;; esac
+            # The third second on, up to 30: two readings in a row without a lock, at most five replugs.
+            if [ "$connected" -ge 3 ] && [ "$connected" -le 30 ] && [ "$replugs" -lt 5 ]; then
+                if receiver_unlocked; then
+                    unlocked=$((unlocked + 1))
+                else
+                    unlocked=0
+                fi
+                if [ "$unlocked" -ge 2 ]; then
+                    unlocked=0
+                    connected=0
+                    replugs=$((replugs + 1))
+                    echo "moonfin-hdmi-watch: the receiver has no lock on the picture; setting the mode again ($replugs)"
+                    echo 0 > "$tx/fake_plug"
+                    sleep 1
+                    echo 1 > "$tx/fake_plug"
+                fi
+            fi
+            ;;
+        *)
+            no_video=0
+            ;;
+    esac
+done

@@ -1,0 +1,64 @@
+Start without a display, like Kodi does.
+
+flutter-pi refused to start while no sink was connected ("doesn't have a display connected"), so with the TV and
+receiver in standby Moonfin could not run, HDMI-CEC stayed closed and the remote's power key could wake nothing.
+- flutter-pi.c: a DRM device with no connected connector is used anyway.
+- window.c: no connected connector: the first one, and with 3840x2160@60 asked for its CEA-861 timing (VIC 97)
+  named 2160p60hz, not the placeholder mode the driver lists while no sink is there (dummy_l, 1920x1080). The first commits fail while the sink is gone; patch 0012 sets the mode once it is there.
+
+--- a/src/flutter-pi.c
++++ b/src/flutter-pi.c
+@@ -2278,6 +2278,16 @@
+                 goto found_connected_connector;
+             }
+         }
++        // Moonfin: start without a display, like Kodi does, so HDMI-CEC (the remote's power key) works while the TV
++        // and receiver are in standby. The picture comes once the sink is there (patch 0012).
++        connector = NULL;
++        for_each_connector_in_drmdev(drmdev, connector) {
++            break;
++        }
++        if (connector != NULL) {
++            LOG_ERROR("Device \"%s\" has no display connected yet: starting anyway.\n", device->nodes[DRM_NODE_PRIMARY]);
++            goto found_connected_connector;
++        }
+         LOG_ERROR("Device \"%s\" doesn't have a display connected. Skipping.\n", device->nodes[DRM_NODE_PRIMARY]);
+         drmdev_unref(drmdev);
+         continue;
+--- a/src/window.c
++++ b/src/window.c
+@@ -776,6 +776,26 @@
+         }
+     }
+ 
++    // Moonfin: no display connected yet (TV and receiver in standby): use the first connector, and with
++    // 3840x2160@60 asked for, its CEA-861 timing (VIC 97) under the meson driver's name for it. The connector's own
++    // list then holds only a placeholder ("dummy_l", 1920x1080). Patch 0012 swaps in the driver's entry once a
++    // sink is there.
++    static drmModeModeInfo uhd60 = {
++        .clock = 594000, .hdisplay = 3840, .hsync_start = 4016, .hsync_end = 4104, .htotal = 4400,
++        .vdisplay = 2160, .vsync_start = 2168, .vsync_end = 2178, .vtotal = 2250, .vrefresh = 60,
++        .flags = DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_PVSYNC, .type = DRM_MODE_TYPE_DRIVER, .name = "2160p60hz",
++    };
++    if (connector == NULL) {
++        for_each_connector_in_drmdev(drmdev, connector) {
++            break;
++        }
++        if (connector != NULL && desired_videomode != NULL && streq(desired_videomode, "3840x2160@60")) {
++            LOG_ERROR("No display connected yet: using 3840x2160@60 until one is.\n");
++            mode = &uhd60;
++            goto have_mode;
++        }
++    }
++
+     if (connector == NULL) {
+         LOG_ERROR("Could not find a connected connector!\n");
+         return EINVAL;
+@@ -843,6 +863,7 @@
+         }
+     }
+ 
++have_mode:
+     ASSERT_NOT_NULL(mode);
+ 
+     // Find the encoder that's linked to the connector right now

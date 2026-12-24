@@ -1,0 +1,34 @@
+Moonfin shell patch 0006: add the connector's CRTC_ID to an atomic commit only when it changes
+or the mode is set. Upstream adds it to every commit, so the meson HDMI driver re-checks the connector and logs
+meson_encoder_vrr_change plus four meson_hdmitx_decide_color_attr lines per frame.
+
+diff --git a/src/modesetting.c b/src/modesetting.c
+index 0aabaf8..478e479 100644
+--- a/src/modesetting.c
++++ b/src/modesetting.c
+@@ -2983,8 +2983,12 @@ kms_req_commit_locked(struct kms_req *req, bool blocking, kms_scanout_cb_t scano
+             }
+         }
+ 
+-        if (builder->connector != NULL) {
+-            // add the CRTC_ID property if that was explicitly set
++        // Moonfin: add the connector's CRTC_ID only when it changes or the mode is set. Upstream adds it to every
++        // commit (window.c never clears should_apply_mode), which puts the connector into every atomic state: the
++        // meson HDMI driver then re-runs its connector check per frame and logs meson_encoder_vrr_change and four
++        // meson_hdmitx_decide_color_attr lines each time (about 300 lines per second at 60 Hz).
++        if (builder->connector != NULL &&
++            (update_mode || builder->connector->committed_state.crtc_id != builder->crtc->id)) {
+             drmModeAtomicAddProperty(builder->req, builder->connector->id, builder->connector->ids.crtc_id, builder->crtc->id);
+         }
+ 
+@@ -3057,7 +3061,9 @@ kms_req_commit_locked(struct kms_req *req, bool blocking, kms_scanout_cb_t scano
+     }
+ 
+     // update struct drm_connector.committed_state
+-    builder->connector->committed_state.crtc_id = builder->crtc->id;
++    if (builder->connector != NULL) {
++        builder->connector->committed_state.crtc_id = builder->crtc->id;
++    }
+     // builder->connector->committed_state.encoder_id = 0;
+ 
+     drmdev_set_scanout_callback_locked(builder->drmdev, builder->crtc->id, scanout_cb, userdata, destroy_cb);

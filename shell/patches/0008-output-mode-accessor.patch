@@ -1,0 +1,123 @@
+Moonfin shell patch 0008: flutterpi_get_output_mode(), the size and refresh rate of the KMS mode
+flutter-pi selected. With FLUTTERPI_RENDER_SIZE (patch 0001) the view is smaller than the mode; the player plugin
+exports the mode size as MOONFIN_OUTPUT_SIZE.
+
+diff --git a/src/compositor_ng.c b/src/compositor_ng.c
+index d6f6718..537ee27 100644
+--- a/src/compositor_ng.c
++++ b/src/compositor_ng.c
+@@ -207,6 +207,10 @@ ATTR_PURE double compositor_get_refresh_rate(struct compositor *compositor) {
+     return window_get_refresh_rate(compositor->main_window);
+ }
+ 
++void compositor_get_output_size(struct compositor *compositor, int *width_out, int *height_out) {
++    window_get_output_size(compositor->main_window, width_out, height_out);
++}
++
+ int compositor_get_next_vblank(struct compositor *compositor, uint64_t *next_vblank_ns_out) {
+     ASSERT_NOT_NULL(compositor);
+     ASSERT_NOT_NULL(next_vblank_ns_out);
+diff --git a/src/compositor_ng.h b/src/compositor_ng.h
+index d736096..58f71f7 100644
+--- a/src/compositor_ng.h
++++ b/src/compositor_ng.h
+@@ -164,6 +164,9 @@ void compositor_get_view_geometry(struct compositor *compositor, struct view_geo
+ 
+ ATTR_PURE double compositor_get_refresh_rate(struct compositor *compositor);
+ 
++/// Moonfin: the output mode size of the main window.
++void compositor_get_output_size(struct compositor *compositor, int *width_out, int *height_out);
++
+ int compositor_get_next_vblank(struct compositor *compositor, uint64_t *next_vblank_ns_out);
+ 
+ int compositor_set_platform_view(struct compositor *compositor, int64_t id, struct surface *surface);
+diff --git a/src/flutter-pi.c b/src/flutter-pi.c
+index 346215a..5957f74 100644
+--- a/src/flutter-pi.c
++++ b/src/flutter-pi.c
+@@ -1030,6 +1030,11 @@ const char *flutterpi_get_asset_bundle_path(struct flutterpi *flutterpi) {
+ }
+ 
+ /// TODO: Make this refcounted if we're gonna use it from multiple threads.
++void flutterpi_get_output_mode(struct flutterpi *flutterpi, int *width_out, int *height_out, double *refresh_rate_out) {
++    compositor_get_output_size(flutterpi->compositor, width_out, height_out);
++    *refresh_rate_out = compositor_get_refresh_rate(flutterpi->compositor);
++}
++
+ struct gbm_device *flutterpi_get_gbm_device(struct flutterpi *flutterpi) {
+     return drmdev_get_gbm_device(flutterpi->drmdev);
+ }
+diff --git a/src/flutter-pi.h b/src/flutter-pi.h
+index c264493..4a2e98f 100644
+--- a/src/flutter-pi.h
++++ b/src/flutter-pi.h
+@@ -190,6 +190,10 @@ void flutterpi_schedule_exit(struct flutterpi *flutterpi);
+ 
+ struct gbm_device *flutterpi_get_gbm_device(struct flutterpi *flutterpi);
+ 
++/// Moonfin: the size and refresh rate of the output mode flutter-pi selected (--videomode), before any other code
++/// in the process changes the mode. With FLUTTERPI_RENDER_SIZE the view is smaller than this.
++void flutterpi_get_output_mode(struct flutterpi *flutterpi, int *width_out, int *height_out, double *refresh_rate_out);
++
+ bool flutterpi_has_gl_renderer(struct flutterpi *flutterpi);
+ 
+ struct gl_renderer *flutterpi_get_gl_renderer(struct flutterpi *flutterpi);
+diff --git a/src/window.c b/src/window.c
+index a4eb78d..8b1d49d 100644
+--- a/src/window.c
++++ b/src/window.c
+@@ -65,6 +65,12 @@ struct window {
+      */
+     double refresh_rate;
+ 
++    /**
++     * @brief Moonfin: the size of the KMS mode the window scans out to, which differs from the view size when
++     * FLUTTERPI_RENDER_SIZE is set (patch 0001). 0 x 0 for windows without a mode.
++     */
++    int output_width, output_height;
++
+     /**
+      * @brief Flutter device pixel ratio (in the horizontal axis). Number of physical pixels per logical pixel.
+      *
+@@ -482,6 +488,18 @@ double window_get_refresh_rate(struct window *window) {
+     return window->refresh_rate;
+ }
+ 
++void window_get_output_size(struct window *window, int *width_out, int *height_out) {
++    ASSERT_NOT_NULL(window);
++
++    if (window->output_width > 0 && window->output_height > 0) {
++        *width_out = window->output_width;
++        *height_out = window->output_height;
++    } else {
++        *width_out = (int) window->view_size.x;
++        *height_out = (int) window->view_size.y;
++    }
++}
++
+ int window_get_next_vblank(struct window *window, uint64_t *next_vblank_ns_out) {
+     ASSERT_NOT_NULL(window);
+     ASSERT_NOT_NULL(next_vblank_ns_out);
+@@ -1027,6 +1045,8 @@ MUST_CHECK struct window *kms_window_new(
+     window->kms.encoder = selected_encoder;
+     window->kms.crtc = selected_crtc;
+     window->kms.mode = selected_mode;
++    window->output_width = selected_mode->hdisplay;
++    window->output_height = selected_mode->vdisplay;
+     window->kms.should_apply_mode = true;
+     window->kms.has_render_size = has_render_size;
+     window->kms.scale_x = (double) selected_mode->hdisplay / render_w;
+diff --git a/src/window.h b/src/window.h
+index 342f2ec..ef1ccfe 100644
+--- a/src/window.h
++++ b/src/window.h
+@@ -125,6 +125,9 @@ struct view_geometry window_get_view_geometry(struct window *window);
+  */
+ ATTR_PURE double window_get_refresh_rate(struct window *window);
+ 
++/// Moonfin: the size of the selected output mode (the view size for windows without one).
++void window_get_output_size(struct window *window, int *width_out, int *height_out);
++
+ /**
+  * @brief Returns the timestamp of the next vblank signal in @param next_vblank_ns_out.
+  *

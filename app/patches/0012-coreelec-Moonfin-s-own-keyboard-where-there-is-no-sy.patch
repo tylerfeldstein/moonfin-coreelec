@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Moonfin for CoreELEC <moonfin-coreelec@localhost>
+Date: Thu, 10 Dec 2026 13:56:22 -0500
+Subject: [PATCH 12/13] coreelec: Moonfin's own keyboard where there is no
+ system keyboard
+
+A profile synced from another device can hold keyboardStyle native. The box
+has no system keyboard, so text fields showed a caret and nothing to type
+with. The docked keyboard stands in, and Native is not offered.
+---
+ lib/platform/coreelec/coreelec_platform.dart  |  3 +
+ .../settings/panel/general_screen.dart        |  1 +
+ .../lib/custom_tv_text_field.dart             |  3 +
+ .../lib/src/custom_tv_text_field.dart         |  5 +-
+ .../lib/src/keyboard_controller.dart          | 23 ++++++--
+ test/coreelec/tv_keyboard_coreelec_test.dart  | 56 +++++++++++++++++++
+ 6 files changed, 84 insertions(+), 7 deletions(-)
+ create mode 100644 test/coreelec/tv_keyboard_coreelec_test.dart
+
+diff --git a/lib/platform/coreelec/coreelec_platform.dart b/lib/platform/coreelec/coreelec_platform.dart
+index 8c4248b22..431dbb10a 100644
+--- a/lib/platform/coreelec/coreelec_platform.dart
++++ b/lib/platform/coreelec/coreelec_platform.dart
+@@ -1,5 +1,6 @@
+ import 'dart:typed_data';
+ 
++import 'package:custom_tv_text_field/custom_tv_text_field.dart';
+ import 'package:file_picker/file_picker.dart';
+ // The platform interface is not exported, and replacing the instance is the
+ // only way to keep FilePickerLinux, which shells out to zenity or kdialog, off
+@@ -26,6 +27,8 @@ void installCoreElecPlatformOverrides({String? dataDir}) {
+   if (!PlatformDetection.isCoreElec) return;
+   registerCoreElecPlatform(dataDir: dataDir);
+   FilePickerPlatform.instance = CoreElecFilePicker();
++  // The box has no keyboard of its own to show, and the remote has no letters.
++  hasSystemKeyboard = false;
+ }
+ 
+ /// There is no file dialog on the box and no one to use it with a remote, so
+diff --git a/lib/ui/screens/settings/panel/general_screen.dart b/lib/ui/screens/settings/panel/general_screen.dart
+index 33eb1eaa0..bc1881f93 100644
+--- a/lib/ui/screens/settings/panel/general_screen.dart
++++ b/lib/ui/screens/settings/panel/general_screen.dart
+@@ -105,6 +105,7 @@ class _GeneralScreenState extends State<_GeneralScreen> {
+                   if (PlatformDetection.isTV)
+                     EnumPreferenceTile<KeyboardStyle>(
+                       preference: UserPreferences.keyboardStyle,
++                      values: availableKeyboardStyles,
+                       title: l10n.keyboardStyle,
+                       description: l10n.keyboardStyleDescription,
+                       icon: Icons.keyboard_alt_outlined,
+diff --git a/packages/custom_tv_text_field_fork/lib/custom_tv_text_field.dart b/packages/custom_tv_text_field_fork/lib/custom_tv_text_field.dart
+index 74a457de0..fa5c14a97 100644
+--- a/packages/custom_tv_text_field_fork/lib/custom_tv_text_field.dart
++++ b/packages/custom_tv_text_field_fork/lib/custom_tv_text_field.dart
+@@ -10,6 +10,9 @@ export 'src/keyboard_controller.dart'
+         KeyboardLayouts,
+         KeyboardLayoutVariant,
+         KeyboardStyle,
++        availableKeyboardStyles,
++        hasSystemKeyboard,
++        usableKeyboardStyle,
+         KeyboardStrings,
+         InputPurpose,
+         KeyboardSuggestionBuilder;
+diff --git a/packages/custom_tv_text_field_fork/lib/src/custom_tv_text_field.dart b/packages/custom_tv_text_field_fork/lib/src/custom_tv_text_field.dart
+index 8e8993f07..682c8a992 100644
+--- a/packages/custom_tv_text_field_fork/lib/src/custom_tv_text_field.dart
++++ b/packages/custom_tv_text_field_fork/lib/src/custom_tv_text_field.dart
+@@ -255,7 +255,8 @@ class CustomTVTextFieldState extends State<CustomTVTextField>
+   }
+ 
+   void _initController() {
+-    _keyboardController = KeyboardController()..style = widget.keyboardStyle;
++    _keyboardController = KeyboardController()
++      ..style = usableKeyboardStyle(widget.keyboardStyle);
+     _keyboardController.setText(widget.controller.text);
+     _keyboardController.onTextChanged = (text) => widget.controller.text = text;
+     _keyboardController.onKeyboardClosed = (shouldPop) {
+@@ -356,7 +357,7 @@ class CustomTVTextFieldState extends State<CustomTVTextField>
+     }
+ 
+     if (widget.keyboardStyle != oldWidget.keyboardStyle) {
+-      _keyboardController.style = widget.keyboardStyle;
++      _keyboardController.style = usableKeyboardStyle(widget.keyboardStyle);
+       if (oldWidget.keyboardStyle == KeyboardStyle.native) {
+         _deactivateSystemIme();
+       }
+diff --git a/packages/custom_tv_text_field_fork/lib/src/keyboard_controller.dart b/packages/custom_tv_text_field_fork/lib/src/keyboard_controller.dart
+index 9e0a317db..7abe44806 100644
+--- a/packages/custom_tv_text_field_fork/lib/src/keyboard_controller.dart
++++ b/packages/custom_tv_text_field_fork/lib/src/keyboard_controller.dart
+@@ -18,6 +18,19 @@ enum KeyboardLayoutVariant { qwerty, azerty, qwertz }
+ /// [classic] and [glass] share one layout.
+ enum KeyboardStyle { native, classic, glass, docked }
+ 
++/// False where no system keyboard exists at all. [KeyboardStyle.native] is then
++/// not offered, and [KeyboardStyle.docked] stands in for a stored or synced
++/// choice of it.
++bool hasSystemKeyboard = true;
++
++List<KeyboardStyle> get availableKeyboardStyles => [
++  for (final style in KeyboardStyle.values)
++    if (hasSystemKeyboard || style != KeyboardStyle.native) style,
++];
++
++KeyboardStyle usableKeyboardStyle(KeyboardStyle style) =>
++    availableKeyboardStyles.contains(style) ? style : KeyboardStyle.docked;
++
+ /// The few words the glass and docked keyboards draw. The app fills these
+ /// from its translations.
+ class KeyboardStrings {
+@@ -807,7 +820,7 @@ class CustomKeyboardState extends State<CustomKeyboard> {
+         _isShifted.value = key == 'MODE_UPPER';
+         break;
+       case 'IME':
+-        _styleChoice.value = _style.index;
++        _styleChoice.value = availableKeyboardStyles.indexOf(_style);
+         break;
+       default:
+         controller.addCharacter(key);
+@@ -939,7 +952,7 @@ class CustomKeyboardState extends State<CustomKeyboard> {
+         return KeyEventResult.handled;
+       }
+       final key = event.logicalKey;
+-      final last = KeyboardStyle.values.length - 1;
++      final last = availableKeyboardStyles.length - 1;
+       if (key == LogicalKeyboardKey.arrowUp ||
+           key == LogicalKeyboardKey.arrowLeft) {
+         _styleChoice.value = (choice - 1).clamp(0, last);
+@@ -949,7 +962,7 @@ class CustomKeyboardState extends State<CustomKeyboard> {
+       } else if ((key == LogicalKeyboardKey.enter ||
+               key == LogicalKeyboardKey.select) &&
+           event is KeyDownEvent) {
+-        _pickStyle(KeyboardStyle.values[choice]);
++        _pickStyle(availableKeyboardStyles[choice]);
+       } else if (key == LogicalKeyboardKey.escape ||
+           key == LogicalKeyboardKey.exit ||
+           key == LogicalKeyboardKey.goBack) {
+@@ -2004,10 +2017,10 @@ class _StylePicker extends StatelessWidget {
+         mainAxisSize: MainAxisSize.min,
+         spacing: 4,
+         children: [
+-          for (final style in KeyboardStyle.values)
++          for (final (index, style) in availableKeyboardStyles.indexed)
+             GestureDetector(
+               onTap: () => onPicked(style),
+-              child: _buildRow(style, style.index == focusedIndex),
++              child: _buildRow(style, index == focusedIndex),
+             ),
+         ],
+       ),
+diff --git a/test/coreelec/tv_keyboard_coreelec_test.dart b/test/coreelec/tv_keyboard_coreelec_test.dart
+new file mode 100644
+index 000000000..ba0eff054
+--- /dev/null
++++ b/test/coreelec/tv_keyboard_coreelec_test.dart
+@@ -0,0 +1,56 @@
++import 'dart:io';
++
++import 'package:custom_tv_text_field/custom_tv_text_field.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:moonfin/platform/coreelec/coreelec_platform.dart';
++import 'package:moonfin/util/platform_detection.dart';
++
++void main() {
++  tearDown(() {
++    hasSystemKeyboard = true;
++    PlatformDetection.debugSetCoreElec(null);
++  });
++
++  Future<GlobalKey<CustomTVTextFieldState>> open(WidgetTester tester) async {
++    final key = GlobalKey<CustomTVTextFieldState>();
++    await tester.pumpWidget(
++      MaterialApp(
++        home: Scaffold(
++          body: CustomTVTextField(
++            key: key,
++            controller: TextEditingController(),
++            isFocused: true,
++            keyboardStyle: KeyboardStyle.native,
++          ),
++        ),
++      ),
++    );
++    key.currentState!.openKeyboard();
++    await tester.pump();
++    await tester.pump(const Duration(seconds: 1));
++    return key;
++  }
++
++  test('CoreELEC has no system keyboard', () {
++    final dir = Directory.systemTemp.createTempSync();
++    addTearDown(() => dir.deleteSync(recursive: true));
++    PlatformDetection.debugSetCoreElec(true);
++    installCoreElecPlatformOverrides(dataDir: dir.path);
++    expect(hasSystemKeyboard, isFalse);
++    expect(availableKeyboardStyles, isNot(contains(KeyboardStyle.native)));
++  });
++
++  testWidgets('a synced Native choice opens the docked keyboard', (
++    tester,
++  ) async {
++    hasSystemKeyboard = false;
++    await open(tester);
++    expect(find.byType(CustomKeyboard), findsOneWidget);
++    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
++    await tester.pump();
++    await tester.pump(const Duration(seconds: 1));
++    expect(find.byType(CustomKeyboard), findsNothing);
++  });
++}

@@ -1,0 +1,984 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Moonfin for CoreELEC <moonfin-coreelec@localhost>
+Date: Wed, 9 Dec 2026 17:52:52 -0500
+Subject: [PATCH 03/13] coreelec: device profile for the AM9 Pro
+
+CoreElecDeviceProfile declares Direct Play for HEVC Main and Main 10 up
+to level 6.1 with every Dolby Vision range type (profiles 5, 7 with the
+enhancement layer, 8), HDR10, HDR10+ and HLG, plus AVC and AV1.
+TrueHD, DTS and DTS-HD, E-AC-3 and AC-3 are passed through. Subtitles
+are embedded or external, PGS and DVB included, and only burned in when
+the user turns PGS or ASS direct play off.
+
+test/coreelec/reference_titles_direct_play_test.dart checks the profile
+against the seven reference titles as Jellyfin 12.4.0 described them in
+PlaybackInfo, with the server's direct play rules, plus profile 5, MEL,
+HLG, AV1 and AVC sources, and a control that must fail the way the
+live server failed it.
+---
+ lib/playback/coreelec_device_profile.dart     | 251 ++++++++
+ .../coreelec_device_profile_test.dart         | 145 +++++
+ .../reference_titles_direct_play_test.dart    | 544 ++++++++++++++++++
+ 3 files changed, 940 insertions(+)
+ create mode 100644 lib/playback/coreelec_device_profile.dart
+ create mode 100644 test/coreelec/coreelec_device_profile_test.dart
+ create mode 100644 test/coreelec/reference_titles_direct_play_test.dart
+
+diff --git a/lib/playback/coreelec_device_profile.dart b/lib/playback/coreelec_device_profile.dart
+new file mode 100644
+index 000000000..ef857a2d8
+--- /dev/null
++++ b/lib/playback/coreelec_device_profile.dart
+@@ -0,0 +1,251 @@
++/// The Jellyfin device profile for CoreELEC on the Ugoos AM9 Pro (S905X5).
++///
++/// Video is decoded by the Amlogic hardware decoders through libmoonfin_aml,
++/// Dolby Vision (profiles 5, 7 with the full or minimal enhancement layer, 8)
++/// is composed by the box's Dolby Vision core, and every lossy or lossless
++/// surround format is passed through to the receiver as IEC 61937. Nothing
++/// here depends on a runtime probe: the hardware is fixed, and the HDMI chain
++/// (a 4K Dolby Vision TV behind an AV receiver) takes everything listed.
++///
++/// The server must never transcode a Dolby Vision title or convert profile 7,
++/// so the profile names every Dolby Vision range type, and the upstream
++/// Android handling (profile 7 to 8.1 conversion, the FEL fold) never sees a
++/// CoreELEC playback.
++class CoreElecDeviceProfile {
++  const CoreElecDeviceProfile._();
++
++  static const String name = 'Moonfin CoreELEC';
++
++  /// Containers libavformat opens for the player.
++  static const String videoContainers =
++      'mkv,webm,mp4,m4v,mov,ts,mpegts,m2ts,avi,mpeg,mpg,vob,ogm,ogv,asf,wmv';
++
++  /// What the Amlogic decoders take in libmoonfin_aml (moonfin_aml.h). VP9 is
++  /// left out until the player feeds it.
++  static const String videoCodecs = 'hevc,h264,av1,mpeg2video,vc1';
++
++  /// Passed through as IEC 61937: TrueHD (and its MLP core name), DTS and
++  /// DTS-HD (Jellyfin names both dts, with the profile telling them apart),
++  /// E-AC-3 with or without Atmos, and AC-3.
++  static const List<String> passthroughAudioCodecs = <String>[
++    'truehd',
++    'mlp',
++    'dts',
++    'dca',
++    'eac3',
++    'ac3',
++  ];
++
++  /// Decoded with FFmpeg to multichannel PCM.
++  static const List<String> decodedAudioCodecs = <String>[
++    'aac',
++    'aac_latm',
++    'flac',
++    'alac',
++    'mp3',
++    'mp2',
++    'opus',
++    'vorbis',
++    'pcm_s16le',
++    'pcm_s24le',
++    'pcm_s32le',
++    'pcm_f32le',
++    'pcm_alaw',
++    'pcm_mulaw',
++  ];
++
++  static const String audioContainers =
++      'mp3,flac,m4a,m4b,mka,ogg,oga,opus,wav,aac,ac3,eac3,dts,alac,wma,ape';
++
++  /// Every range type Jellyfin reports for HEVC and AV1, SDR through each
++  /// Dolby Vision variant. DOVIWithEL and DOVIWithELHDR10Plus are profile 7
++  /// with an enhancement layer, which this box decodes in full.
++  static const List<String> videoRangeTypes = <String>[
++    'SDR',
++    'HDR10',
++    'HDR10Plus',
++    'HLG',
++    'DOVI',
++    'DOVIWithHDR10',
++    'DOVIWithHLG',
++    'DOVIWithSDR',
++    'DOVIWithHDR10Plus',
++    'DOVIWithEL',
++    'DOVIWithELHDR10Plus',
++  ];
++
++  /// Subtitle formats Moonfin draws itself, from the stream or a side file.
++  static const List<String> textSubtitleFormats = <String>[
++    'srt',
++    'subrip',
++    'ass',
++    'ssa',
++    'vtt',
++    'webvtt',
++    'ttml',
++    'mov_text',
++  ];
++
++  /// Bitmap formats libmoonfin_aml decodes to RGBA overlays (moonfin_aml.h).
++  /// DVB and DVD subtitles are listed under both the name Jellyfin normalises
++  /// to and FFmpeg's codec name, so either spelling matches.
++  static const List<String> bitmapSubtitleFormats = <String>[
++    'pgs',
++    'pgssub',
++    'dvbsub',
++    'dvb_subtitle',
++    'dvdsub',
++    'dvd_subtitle',
++  ];
++
++  /// The cap Jellyfin applies when it has to transcode music.
++  static const int _musicTranscodeBitrate = 1536000;
++
++  /// The profile for one playback. [maxBitrateMbps] is the user's maximum
++  /// streaming bitrate; null leaves the bitrate to the playback manager.
++  /// [pgsDirectPlay] and [assDirectPlay] are the user's subtitle settings:
++  /// turning one off sends that format to the server to burn in, which is the
++  /// only way a subtitle is ever burned in here.
++  static Map<String, dynamic> build({
++    int? maxBitrateMbps,
++    bool pgsDirectPlay = true,
++    bool assDirectPlay = true,
++  }) {
++    final maxBitrate = maxBitrateMbps != null && maxBitrateMbps > 0
++        ? maxBitrateMbps * 1000000
++        : null;
++    final audioCodecs = [
++      ...passthroughAudioCodecs,
++      ...decodedAudioCodecs,
++    ].join(',');
++    return <String, dynamic>{
++      'Name': name,
++      'MaxStreamingBitrate': ?maxBitrate,
++      'MaxStaticBitrate': ?maxBitrate,
++      'MusicStreamingTranscodingBitrate': _musicTranscodeBitrate,
++      'DirectPlayProfiles': <Map<String, dynamic>>[
++        <String, dynamic>{
++          'Type': 'Video',
++          'Container': videoContainers,
++          'VideoCodec': videoCodecs,
++          'AudioCodec': audioCodecs,
++        },
++        <String, dynamic>{
++          'Type': 'Audio',
++          'Container': audioContainers,
++          'AudioCodec': audioCodecs,
++        },
++      ],
++      'TranscodingProfiles': <Map<String, dynamic>>[
++        // Only reached for a source the player cannot take at all (VP9, an
++        // unknown codec) or a user bitrate cap. The audio list lets the
++        // server copy every surround track the player passes through.
++        <String, dynamic>{
++          'Type': 'Video',
++          'Container': 'ts',
++          'Protocol': 'hls',
++          'Context': 'Streaming',
++          'VideoCodec': 'hevc,h264',
++          'AudioCodec': 'eac3,ac3,dts,aac,mp3',
++          'MaxAudioChannels': '8',
++          'MinSegments': '1',
++          'BreakOnNonKeyFrames': true,
++          'CopyTimestamps': false,
++        },
++        <String, dynamic>{
++          'Type': 'Audio',
++          'Container': 'flac',
++          'Protocol': 'http',
++          'Context': 'Streaming',
++          'AudioCodec': 'flac',
++          'MaxAudioChannels': '8',
++        },
++      ],
++      'ContainerProfiles': const <Map<String, dynamic>>[],
++      'CodecProfiles': <Map<String, dynamic>>[
++        _videoCodecProfile('hevc', <Map<String, dynamic>>[
++          _condition('EqualsAny', 'VideoProfile', 'main|main 10'),
++          _condition('LessThanEqual', 'VideoBitDepth', '10'),
++          // Level 6.1, the S905X5's HEVC decoder limit.
++          _condition('LessThanEqual', 'VideoLevel', '183'),
++          _condition('LessThanEqual', 'Width', '4096'),
++          _condition('LessThanEqual', 'Height', '2304'),
++          _condition('EqualsAny', 'VideoRangeType', videoRangeTypes.join('|')),
++        ]),
++        _videoCodecProfile('h264', <Map<String, dynamic>>[
++          _condition(
++            'EqualsAny',
++            'VideoProfile',
++            'high|main|baseline|constrained baseline',
++          ),
++          _condition('LessThanEqual', 'VideoBitDepth', '8'),
++          _condition('LessThanEqual', 'VideoLevel', '52'),
++          _condition('LessThanEqual', 'Width', '4096'),
++          _condition('LessThanEqual', 'Height', '2304'),
++          _condition('EqualsAny', 'VideoRangeType', 'SDR'),
++        ]),
++        _videoCodecProfile('av1', <Map<String, dynamic>>[
++          _condition('EqualsAny', 'VideoProfile', 'main'),
++          _condition('LessThanEqual', 'VideoBitDepth', '10'),
++          _condition('LessThanEqual', 'Width', '4096'),
++          _condition('LessThanEqual', 'Height', '2304'),
++          _condition('EqualsAny', 'VideoRangeType', videoRangeTypes.join('|')),
++        ]),
++      ],
++      'SubtitleProfiles': _subtitleProfiles(
++        pgsDirectPlay: pgsDirectPlay,
++        assDirectPlay: assDirectPlay,
++      ),
++    };
++  }
++
++  static Map<String, dynamic> _videoCodecProfile(
++    String codec,
++    List<Map<String, dynamic>> conditions,
++  ) => <String, dynamic>{
++    'Type': 'Video',
++    'Codec': codec,
++    'Conditions': conditions,
++  };
++
++  static Map<String, dynamic> _condition(
++    String condition,
++    String property,
++    String value,
++  ) => <String, dynamic>{
++    'Condition': condition,
++    'Property': property,
++    'Value': value,
++    'IsRequired': false,
++  };
++
++  static List<Map<String, dynamic>> _subtitleProfiles({
++    required bool pgsDirectPlay,
++    required bool assDirectPlay,
++  }) {
++    final profiles = <Map<String, dynamic>>[];
++    void add(String format, String method) =>
++        profiles.add(<String, dynamic>{'Format': format, 'Method': method});
++
++    for (final format in textSubtitleFormats) {
++      final isAss = format == 'ass' || format == 'ssa';
++      if (isAss && !assDirectPlay) {
++        add(format, 'Encode');
++        continue;
++      }
++      add(format, 'Embed');
++      add(format, 'External');
++    }
++    for (final format in bitmapSubtitleFormats) {
++      final isPgs = format == 'pgs' || format == 'pgssub';
++      if (isPgs && !pgsDirectPlay) {
++        add(format, 'Encode');
++        continue;
++      }
++      add(format, 'Embed');
++      // A side-car .sup is read by the player like an embedded track.
++      if (isPgs) add(format, 'External');
++    }
++    return profiles;
++  }
++}
+diff --git a/test/coreelec/coreelec_device_profile_test.dart b/test/coreelec/coreelec_device_profile_test.dart
+new file mode 100644
+index 000000000..95081f990
+--- /dev/null
++++ b/test/coreelec/coreelec_device_profile_test.dart
+@@ -0,0 +1,145 @@
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:flutter_test/flutter_test.dart';
++import 'package:moonfin/playback/coreelec_device_profile.dart';
++
++List<Map<String, dynamic>> _list(Map<String, dynamic> p, String key) =>
++    (p[key] as List).cast<Map<String, dynamic>>();
++
++Set<String> _csv(Object? value) =>
++    (value as String).split(',').map((e) => e.trim()).toSet();
++
++Map<String, dynamic> _codecProfile(Map<String, dynamic> p, String codec) =>
++    _list(p, 'CodecProfiles').singleWhere((c) => c['Codec'] == codec);
++
++String? _conditionValue(Map<String, dynamic> codecProfile, String property) {
++  for (final c in (codecProfile['Conditions'] as List)
++      .cast<Map<String, dynamic>>()) {
++    if (c['Property'] == property) return c['Value'] as String;
++  }
++  return null;
++}
++
++void main() {
++  final profile = CoreElecDeviceProfile.build(maxBitrateMbps: 120);
++
++  // MOONFIN_PROFILE_DUMP=<path> writes the default profile for the
++  // PlaybackInfo check in app/tools/playbackinfo_check.py.
++  final dump = Platform.environment['MOONFIN_PROFILE_DUMP'];
++  if (dump != null && dump.isNotEmpty) {
++    File(dump).writeAsStringSync(
++      const JsonEncoder.withIndent('  ').convert(profile),
++    );
++  }
++
++  test('round-trips through JSON as the server receives it', () {
++    final decoded = jsonDecode(jsonEncode(profile)) as Map<String, dynamic>;
++    expect(decoded['Name'], 'Moonfin CoreELEC');
++    expect(decoded['MaxStreamingBitrate'], 120000000);
++    expect(decoded['MaxStaticBitrate'], 120000000);
++  });
++
++  test('no bitrate setting leaves the cap to the playback manager', () {
++    final p = CoreElecDeviceProfile.build();
++    expect(p.containsKey('MaxStreamingBitrate'), isFalse);
++    expect(p.containsKey('MaxStaticBitrate'), isFalse);
++  });
++
++  test('direct plays HEVC, AVC and AV1 in Matroska and MP4', () {
++    final video = _list(
++      profile,
++      'DirectPlayProfiles',
++    ).singleWhere((d) => d['Type'] == 'Video');
++    expect(_csv(video['Container']), containsAll(<String>['mkv', 'mp4', 'ts']));
++    expect(_csv(video['VideoCodec']), containsAll(<String>['hevc', 'h264', 'av1']));
++  });
++
++  test('passes through every lossless and lossy surround format', () {
++    final video = _list(
++      profile,
++      'DirectPlayProfiles',
++    ).singleWhere((d) => d['Type'] == 'Video');
++    expect(
++      _csv(video['AudioCodec']),
++      containsAll(<String>['truehd', 'mlp', 'dts', 'eac3', 'ac3', 'flac', 'aac']),
++    );
++  });
++
++  test('HEVC takes every Dolby Vision range, profile 7 FEL included', () {
++    final hevc = _codecProfile(profile, 'hevc');
++    final ranges = _conditionValue(hevc, 'VideoRangeType')!.split('|').toSet();
++    expect(
++      ranges,
++      containsAll(<String>[
++        'SDR',
++        'HDR10',
++        'HDR10Plus',
++        'HLG',
++        'DOVI',
++        'DOVIWithHDR10',
++        'DOVIWithHLG',
++        'DOVIWithSDR',
++        'DOVIWithEL',
++        'DOVIWithHDR10Plus',
++        'DOVIWithELHDR10Plus',
++      ]),
++    );
++    expect(_conditionValue(hevc, 'VideoProfile'), 'main|main 10');
++    expect(_conditionValue(hevc, 'VideoBitDepth'), '10');
++  });
++
++  test('AV1 takes HDR and Dolby Vision too', () {
++    final av1 = _codecProfile(profile, 'av1');
++    final ranges = _conditionValue(av1, 'VideoRangeType')!.split('|').toSet();
++    expect(ranges, containsAll(<String>['HDR10', 'HDR10Plus', 'HLG', 'DOVI']));
++  });
++
++  test('no condition is required, so none can fail a probe-less stream', () {
++    for (final codec in _list(profile, 'CodecProfiles')) {
++      for (final c in (codec['Conditions'] as List).cast<Map>()) {
++        expect(c['IsRequired'], isFalse);
++      }
++    }
++  });
++
++  test('every subtitle is embedded or external, never burned in', () {
++    final subs = _list(profile, 'SubtitleProfiles');
++    expect(subs.where((s) => s['Method'] == 'Encode'), isEmpty);
++    expect(subs.where((s) => s['Method'] == 'Hls'), isEmpty);
++    Set<String> methods(String format) => subs
++        .where((s) => s['Format'] == format)
++        .map((s) => s['Method'] as String)
++        .toSet();
++    expect(methods('pgssub'), <String>{'Embed', 'External'});
++    expect(methods('dvbsub'), <String>{'Embed'});
++    expect(methods('dvdsub'), <String>{'Embed'});
++    expect(methods('subrip'), <String>{'Embed', 'External'});
++    expect(methods('ass'), <String>{'Embed', 'External'});
++  });
++
++  test('turning PGS or ASS off hands that format to the server', () {
++    final p = CoreElecDeviceProfile.build(
++      pgsDirectPlay: false,
++      assDirectPlay: false,
++    );
++    final subs = _list(p, 'SubtitleProfiles');
++    Set<String> methods(String format) => subs
++        .where((s) => s['Format'] == format)
++        .map((s) => s['Method'] as String)
++        .toSet();
++    expect(methods('pgssub'), <String>{'Encode'});
++    expect(methods('ass'), <String>{'Encode'});
++    expect(methods('dvbsub'), <String>{'Embed'});
++    expect(methods('srt'), <String>{'Embed', 'External'});
++  });
++
++  test('the transcode fallback copies surround audio rather than re-encoding', () {
++    final video = _list(
++      profile,
++      'TranscodingProfiles',
++    ).singleWhere((t) => t['Type'] == 'Video');
++    expect(_csv(video['AudioCodec']), containsAll(<String>['eac3', 'ac3', 'dts']));
++    expect(video['MaxAudioChannels'], '8');
++  });
++}
+diff --git a/test/coreelec/reference_titles_direct_play_test.dart b/test/coreelec/reference_titles_direct_play_test.dart
+new file mode 100644
+index 000000000..1418c1290
+--- /dev/null
++++ b/test/coreelec/reference_titles_direct_play_test.dart
+@@ -0,0 +1,544 @@
++// Seven films and episodes, as Jellyfin 12.4.0
++// described their streams in PlaybackInfo (recorded with the box's account in
++// PlaybackInfo), checked against
++// CoreElecDeviceProfile with the same direct play rules the server applies
++// (Jellyfin StreamBuilder: the direct play profile's container, video and
++// audio codec lists, then every video codec profile condition, then the
++// subtitle profile). A title that fails here would be transcoded or have its
++// Dolby Vision stripped by the server, which we do not want.
++//
++// The same check against the live server is app/tools/playbackinfo_check.py
++// on a real server.
++import 'package:flutter_test/flutter_test.dart';
++import 'package:moonfin/playback/coreelec_device_profile.dart';
++
++class _Video {
++  const _Video({
++    required this.codec,
++    required this.profile,
++    required this.level,
++    required this.bitDepth,
++    required this.width,
++    required this.height,
++    required this.rangeType,
++    this.dvProfile,
++    this.elPresent,
++  });
++
++  final String codec;
++  final String profile;
++  final int level;
++  final int bitDepth;
++  final int width;
++  final int height;
++  final String rangeType;
++  final int? dvProfile;
++  final bool? elPresent;
++}
++
++class _Audio {
++  const _Audio(this.codec, this.profile, this.channels);
++
++  final String codec;
++  final String? profile;
++  final int channels;
++}
++
++class _Sub {
++  const _Sub(this.codec, {this.external = false});
++
++  final String codec;
++  final bool external;
++}
++
++class _Title {
++  const _Title(
++    this.name,
++    this.container,
++    this.bitrate,
++    this.video,
++    this.audio,
++    this.subtitles,
++  );
++
++  final String name;
++  final String container;
++  final int bitrate;
++  final _Video video;
++  final _Audio audio;
++  final List<_Sub> subtitles;
++}
++
++// Copied from playbackinfo.json (server 12.4.0), one entry per title, with the
++// subtitle tracks that were requested there.
++const _hevc4kFel = _Video(
++  codec: 'hevc',
++  profile: 'Main 10',
++  level: 153,
++  bitDepth: 10,
++  width: 3840,
++  height: 2160,
++  rangeType: 'DOVIWithELHDR10Plus',
++  dvProfile: 7,
++  elPresent: true,
++);
++const _trueHdAtmos = _Audio('truehd', 'Dolby TrueHD + Dolby Atmos', 8);
++const _ddpAtmos = _Audio('eac3', 'Dolby Digital Plus + Dolby Atmos', 6);
++
++const List<_Title> _referenceTitles = <_Title>[
++  _Title(
++    'Dolby Vision profile 7, TrueHD Atmos',
++    'mkv',
++    60579200,
++    _hevc4kFel,
++    _trueHdAtmos,
++    <_Sub>[_Sub('PGSSUB'), _Sub('subrip')],
++  ),
++  _Title(
++    'Dolby Vision profile 7, more tracks',
++    'mkv',
++    72917573,
++    _hevc4kFel,
++    _trueHdAtmos,
++    <_Sub>[_Sub('PGSSUB'), _Sub('subrip')],
++  ),
++  _Title(
++    'Dolby Vision profile 8.1, DD+ Atmos',
++    'mkv',
++    16144024,
++    _Video(
++      codec: 'hevc',
++      profile: 'Main 10',
++      level: 150,
++      bitDepth: 10,
++      width: 3840,
++      height: 2160,
++      rangeType: 'DOVIWithHDR10',
++      dvProfile: 8,
++      elPresent: false,
++    ),
++    _ddpAtmos,
++    <_Sub>[_Sub('subrip')],
++  ),
++  _Title(
++    'Dolby Vision profile 8.1 with HDR10+, DD+ Atmos',
++    'mkv',
++    15075771,
++    _Video(
++      codec: 'hevc',
++      profile: 'Main 10',
++      level: 150,
++      bitDepth: 10,
++      width: 3840,
++      height: 1600,
++      rangeType: 'DOVIWithHDR10Plus',
++      dvProfile: 8,
++      elPresent: false,
++    ),
++    _ddpAtmos,
++    <_Sub>[_Sub('subrip')],
++  ),
++  _Title(
++    'Dolby Vision profile 8.1 with HDR10+, DTS-HD MA',
++    'mkv',
++    68232396,
++    _Video(
++      codec: 'hevc',
++      profile: 'Main 10',
++      level: 153,
++      bitDepth: 10,
++      width: 3840,
++      height: 2160,
++      rangeType: 'DOVIWithHDR10Plus',
++      dvProfile: 8,
++      elPresent: false,
++    ),
++    _Audio('dts', 'DTS-HD MA', 6),
++    <_Sub>[_Sub('PGSSUB'), _Sub('subrip')],
++  ),
++  _Title(
++    'HDR10, TrueHD Atmos',
++    'mkv',
++    36981032,
++    _Video(
++      codec: 'hevc',
++      profile: 'Main 10',
++      level: 153,
++      bitDepth: 10,
++      width: 3840,
++      height: 1604,
++      rangeType: 'HDR10',
++    ),
++    _trueHdAtmos,
++    <_Sub>[_Sub('PGSSUB')],
++  ),
++  _Title(
++    'SDR, E-AC-3',
++    'mkv',
++    15334611,
++    _Video(
++      codec: 'hevc',
++      profile: 'Main',
++      level: 150,
++      bitDepth: 8,
++      width: 3840,
++      height: 1600,
++      rangeType: 'SDR',
++    ),
++    _Audio('eac3', null, 6),
++    <_Sub>[_Sub('subrip')],
++  ),
++];
++
++// Other formats that none of the reference titles carries. Stream
++// properties as Jellyfin reports them for such files (codec and profile names
++// from its ffprobe mapping).
++const List<_Title> _otherFormats = <_Title>[
++  _Title(
++    'Dolby Vision profile 5 (IPTPQc2), E-AC-3 in MP4',
++    'mp4',
++    25000000,
++    _Video(
++      codec: 'hevc',
++      profile: 'Main 10',
++      level: 153,
++      bitDepth: 10,
++      width: 3840,
++      height: 2160,
++      rangeType: 'DOVI',
++      dvProfile: 5,
++      elPresent: false,
++    ),
++    _Audio('eac3', 'Dolby Digital Plus + Dolby Atmos', 6),
++    <_Sub>[_Sub('mov_text')],
++  ),
++  _Title(
++    'Profile 7 MEL with HDR10 base, DTS-HD HRA',
++    'mkv',
++    50000000,
++    _Video(
++      codec: 'hevc',
++      profile: 'Main 10',
++      level: 153,
++      bitDepth: 10,
++      width: 3840,
++      height: 2160,
++      rangeType: 'DOVIWithEL',
++      dvProfile: 7,
++      elPresent: true,
++    ),
++    _Audio('dts', 'DTS-HD HRA', 8),
++    <_Sub>[_Sub('dvd_subtitle'), _Sub('srt', external: true)],
++  ),
++  _Title(
++    'HLG broadcast in TS, AC-3, DVB subtitles',
++    'ts',
++    20000000,
++    _Video(
++      codec: 'hevc',
++      profile: 'Main 10',
++      level: 153,
++      bitDepth: 10,
++      width: 3840,
++      height: 2160,
++      rangeType: 'HLG',
++    ),
++    _Audio('ac3', null, 6),
++    <_Sub>[_Sub('dvb_subtitle')],
++  ),
++  _Title(
++    'AV1 HDR10, DTS core, ASS',
++    'mkv',
++    18000000,
++    _Video(
++      codec: 'av1',
++      profile: 'Main',
++      level: 13,
++      bitDepth: 10,
++      width: 3840,
++      height: 2160,
++      rangeType: 'HDR10',
++    ),
++    _Audio('dts', 'DTS', 6),
++    <_Sub>[_Sub('ass'), _Sub('ass', external: true)],
++  ),
++  _Title(
++    'AVC 1080p SDR, AAC stereo, WebVTT side file',
++    'mp4',
++    8000000,
++    _Video(
++      codec: 'h264',
++      profile: 'High',
++      level: 41,
++      bitDepth: 8,
++      width: 1920,
++      height: 1080,
++      rangeType: 'SDR',
++    ),
++    _Audio('aac', 'LC', 2),
++    <_Sub>[_Sub('webvtt', external: true), _Sub('PGSSUB', external: true)],
++  ),
++];
++
++/// The outcome of the server's direct play decision for one source.
++class _Decision {
++  _Decision(this.reasons);
++
++  final List<String> reasons;
++  bool get directPlay => reasons.isEmpty;
++
++  @override
++  String toString() => directPlay ? 'DirectPlay' : 'reasons=$reasons';
++}
++
++Set<String> _csv(Object? v) => v == null || (v as String).isEmpty
++    ? <String>{}
++    : v.split(',').map((e) => e.trim().toLowerCase()).toSet();
++
++/// Jellyfin's ProfileConditionValue values for a video stream.
++Object? _videoValue(_Video v, String property) => switch (property) {
++  'VideoProfile' => v.profile,
++  'VideoLevel' => v.level,
++  'VideoBitDepth' => v.bitDepth,
++  'Width' => v.width,
++  'Height' => v.height,
++  'VideoRangeType' => v.rangeType,
++  _ => null,
++};
++
++/// ConditionProcessor.IsVideoConditionSatisfied for the condition types the
++/// profile uses. A missing value passes unless the condition is required.
++bool _satisfied(Map<String, dynamic> c, Object? value) {
++  if (value == null) return !(c['IsRequired'] as bool? ?? false);
++  final want = c['Value'] as String;
++  switch (c['Condition'] as String) {
++    case 'EqualsAny':
++      final options = want.split('|').map((e) => e.toLowerCase()).toSet();
++      return options.contains(value.toString().toLowerCase());
++    case 'Equals':
++      return value.toString().toLowerCase() == want.toLowerCase();
++    case 'NotEquals':
++      return value.toString().toLowerCase() != want.toLowerCase();
++    case 'LessThanEqual':
++      return (value as num) <= num.parse(want);
++    case 'GreaterThanEqual':
++      return (value as num) >= num.parse(want);
++  }
++  throw StateError('condition ${c['Condition']} not modelled');
++}
++
++const Map<String, String> _reasonFor = <String, String>{
++  'VideoProfile': 'VideoProfileNotSupported',
++  'VideoLevel': 'VideoLevelNotSupported',
++  'VideoBitDepth': 'VideoBitDepthNotSupported',
++  'Width': 'VideoResolutionNotSupported',
++  'Height': 'VideoResolutionNotSupported',
++  'VideoRangeType': 'VideoRangeTypeNotSupported',
++};
++
++_Decision _decide(Map<String, dynamic> profile, _Title t) {
++  final reasons = <String>{};
++  final max = profile['MaxStaticBitrate'] as int?;
++  if (max != null && t.bitrate > max) {
++    reasons.add('ContainerBitrateExceedsLimit');
++  }
++
++  final videoProfiles = (profile['DirectPlayProfiles'] as List)
++      .cast<Map<String, dynamic>>()
++      .where((d) => d['Type'] == 'Video')
++      .toList();
++  final byContainer = videoProfiles
++      .where((d) => _csv(d['Container']).contains(t.container))
++      .toList();
++  if (byContainer.isEmpty) {
++    reasons.add('ContainerNotSupported');
++  } else {
++    if (!byContainer.any(
++      (d) => _csv(d['VideoCodec']).contains(t.video.codec),
++    )) {
++      reasons.add('VideoCodecNotSupported');
++    }
++    if (!byContainer.any(
++      (d) => _csv(d['AudioCodec']).contains(t.audio.codec),
++    )) {
++      reasons.add('AudioCodecNotSupported');
++    }
++  }
++
++  for (final cp
++      in (profile['CodecProfiles'] as List).cast<Map<String, dynamic>>()) {
++    if (cp['Type'] != 'Video') continue;
++    if (!_csv(cp['Codec']).contains(t.video.codec)) continue;
++    for (final c in (cp['Conditions'] as List).cast<Map<String, dynamic>>()) {
++      final property = c['Property'] as String;
++      if (!_satisfied(c, _videoValue(t.video, property))) {
++        reasons.add(_reasonFor[property] ?? '${property}NotSupported');
++      }
++    }
++  }
++  return _Decision(reasons.toList()..sort());
++}
++
++/// StreamBuilder.GetSubtitleProfile for direct play: an embedded track is
++/// delivered Embed when the profile lists it so, an external one External;
++/// anything else falls to Encode (burned in by the server).
++String _subtitleMethod(Map<String, dynamic> profile, _Sub s) {
++  final format = s.codec.toLowerCase();
++  final methods = (profile['SubtitleProfiles'] as List)
++      .cast<Map<String, dynamic>>()
++      .where((p) => (p['Format'] as String).toLowerCase() == format)
++      .map((p) => p['Method'] as String)
++      .toSet();
++  if (!s.external && methods.contains('Embed')) return 'Embed';
++  if (s.external && methods.contains('External')) return 'External';
++  return 'Encode';
++}
++
++void main() {
++  // The bitrate the box's account used for the live check (120 Mbit/s).
++  final profile = CoreElecDeviceProfile.build(maxBitrateMbps: 120);
++
++  group('reference titles direct play with no transcode reason', () {
++    for (final t in _referenceTitles) {
++      test(t.name, () {
++        expect(_decide(profile, t).reasons, isEmpty);
++        for (final s in t.subtitles) {
++          expect(_subtitleMethod(profile, s), 'Embed', reason: s.codec);
++        }
++      });
++    }
++  });
++
++  group('other formats direct play', () {
++    for (final t in _otherFormats) {
++      test(t.name, () {
++        expect(_decide(profile, t).reasons, isEmpty);
++        for (final s in t.subtitles) {
++          expect(
++            _subtitleMethod(profile, s),
++            s.external ? 'External' : 'Embed',
++            reason: s.codec,
++          );
++        }
++      });
++    }
++  });
++
++  test('profile 7 titles keep their enhancement layer (no 8.1 fallback)', () {
++    // Jellyfin falls back to the base layer only when the client rejects the
++    // DOVIWithEL range types; the profile has to accept them as they are.
++    for (final t in _referenceTitles.where((t) => t.video.dvProfile == 7)) {
++      expect(t.video.elPresent, isTrue);
++      expect(
++        CoreElecDeviceProfile.videoRangeTypes,
++        contains(t.video.rangeType),
++      );
++    }
++  });
++
++  test('without a bitrate cap nothing is limited by bitrate', () {
++    final uncapped = CoreElecDeviceProfile.build();
++    for (final t in _referenceTitles) {
++      expect(_decide(uncapped, t).directPlay, isTrue, reason: t.name);
++    }
++  });
++
++  group('the check catches what the server rejects', () {
++    // A control run on the server dropped the
++    // DOVIWithEL range types and the PGS profiles: the server refused direct
++    // play for both profile 7 titles with VideoRangeTypeNotSupported and kept
++    // every profile 8, HDR10 and SDR title on direct play. The server also
++    // listed AudioCodecNotSupported there, which comes from its transcode
++    // target and is not modelled here.
++    Map<String, dynamic> control() {
++      final p = CoreElecDeviceProfile.build(maxBitrateMbps: 120);
++      for (final cp
++          in (p['CodecProfiles'] as List).cast<Map<String, dynamic>>()) {
++        for (final c
++            in (cp['Conditions'] as List).cast<Map<String, dynamic>>()) {
++          if (c['Property'] == 'VideoRangeType') {
++            c['Value'] = (c['Value'] as String)
++                .split('|')
++                .where((r) => !r.startsWith('DOVIWithEL'))
++                .join('|');
++          }
++        }
++      }
++      p['SubtitleProfiles'] = (p['SubtitleProfiles'] as List)
++          .cast<Map<String, dynamic>>()
++          .where((s) => !(s['Format'] as String).startsWith('pgs'))
++          .toList();
++      return p;
++    }
++
++    test('profile 7 FEL is refused for its range type', () {
++      final p = control();
++      for (final t in _referenceTitles) {
++        final d = _decide(p, t);
++        if (t.video.dvProfile == 7) {
++          expect(
++            d.reasons,
++            contains('VideoRangeTypeNotSupported'),
++            reason: t.name,
++          );
++        } else {
++          expect(d.directPlay, isTrue, reason: t.name);
++        }
++      }
++      expect(_subtitleMethod(p, const _Sub('PGSSUB')), 'Encode');
++    });
++
++    test('codec, bitrate and size limits give the server\'s reasons', () {
++      const vp9 = _Title(
++        'VP9 in WebM',
++        'webm',
++        10000000,
++        _Video(
++          codec: 'vp9',
++          profile: 'Profile 2',
++          level: 0,
++          bitDepth: 10,
++          width: 3840,
++          height: 2160,
++          rangeType: 'HDR10',
++        ),
++        _Audio('opus', null, 2),
++        <_Sub>[],
++      );
++      expect(_decide(profile, vp9).reasons, <String>['VideoCodecNotSupported']);
++
++      final over = _Title(
++        'over the cap',
++        'mkv',
++        130000000,
++        _hevc4kFel,
++        _trueHdAtmos,
++        const <_Sub>[],
++      );
++      expect(_decide(profile, over).reasons, <String>[
++        'ContainerBitrateExceedsLimit',
++      ]);
++
++      const eightK = _Title(
++        '8K HEVC',
++        'mkv',
++        80000000,
++        _Video(
++          codec: 'hevc',
++          profile: 'Main 10',
++          level: 186,
++          bitDepth: 10,
++          width: 7680,
++          height: 4320,
++          rangeType: 'HDR10',
++        ),
++        _Audio('eac3', null, 6),
++        <_Sub>[],
++      );
++      expect(_decide(profile, eightK).reasons, <String>[
++        'VideoLevelNotSupported',
++        'VideoResolutionNotSupported',
++      ]);
++    });
++  });
++}

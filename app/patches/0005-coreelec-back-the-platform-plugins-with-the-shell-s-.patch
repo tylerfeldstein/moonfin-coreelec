@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Moonfin for CoreELEC <moonfin-coreelec@localhost>
+Date: Wed, 9 Dec 2026 18:12:20 -0500
+Subject: [PATCH 05/13] coreelec: back the platform plugins with the shell's
+ Dart packages
+
+Depend by path on moonfin_coreelec_platform and moonfin_shell from
+shell/dart_plugins (app/build.sh copies them to
+../coreelec-dart-plugins beside the tree). On CoreELEC,
+installCoreElecPlatformOverrides() now calls registerCoreElecPlatform()
+first, so path_provider, shared_preferences, flutter_secure_storage,
+connectivity_plus, package_info_plus, device_info_plus, url_launcher and
+wakelock_plus use implementations that work under flutter-pi with no
+D-Bus, libsecret or GTK. moonfin_shell carries the player channel that
+AmlogicPlayerBackend uses in part 2.
+---
+ lib/platform/coreelec/coreelec_platform.dart | 13 ++++-
+ pubspec.yaml                                 | 11 ++++
+ test/coreelec/coreelec_platform_test.dart    | 54 ++++++++++++++++++++
+ 3 files changed, 77 insertions(+), 1 deletion(-)
+ create mode 100644 test/coreelec/coreelec_platform_test.dart
+
+diff --git a/lib/platform/coreelec/coreelec_platform.dart b/lib/platform/coreelec/coreelec_platform.dart
+index 9ddadbabe..8c4248b22 100644
+--- a/lib/platform/coreelec/coreelec_platform.dart
++++ b/lib/platform/coreelec/coreelec_platform.dart
+@@ -7,13 +7,24 @@ import 'package:file_picker/file_picker.dart';
+ // ignore: implementation_imports
+ import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
+ 
++import 'package:moonfin_coreelec_platform/moonfin_coreelec_platform.dart';
++
+ import '../../util/platform_detection.dart';
+ 
+ /// Replaces platform plugins that a desktop Linux build registers but that
+ /// cannot work on CoreELEC. Called from main() before anything uses them. A
+ /// no-op everywhere else.
+-void installCoreElecPlatformOverrides() {
++///
++/// registerCoreElecPlatform (shell/dart_plugins) installs Dart
++/// implementations of path_provider, shared_preferences,
++/// flutter_secure_storage (a file under /storage, since the box has no
++/// libsecret or D-Bus session), connectivity_plus, package_info_plus,
++/// device_info_plus, url_launcher and wakelock_plus. Data lives under
++/// MOONFIN_DATA_DIR, default /storage/.moonfin; [dataDir] replaces it (tests
++/// pass a temporary directory).
++void installCoreElecPlatformOverrides({String? dataDir}) {
+   if (!PlatformDetection.isCoreElec) return;
++  registerCoreElecPlatform(dataDir: dataDir);
+   FilePickerPlatform.instance = CoreElecFilePicker();
+ }
+ 
+diff --git a/pubspec.yaml b/pubspec.yaml
+index eb6b540fc..0adbeb7e9 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -198,6 +198,17 @@ dependencies:
+   flutter_markdown_plus: ^1.0.12
+   markdown: ^7.3.1
+ 
++  # CoreELEC (this repository): the shell's Dart packages, from
++  # shell/dart_plugins. app/build.sh copies them beside the
++  # source tree, which is why the paths leave it. moonfin_coreelec_platform
++  # stands in for the platform plugins whose Linux implementations cannot run
++  # under flutter-pi; moonfin_shell is the libmoonfin_aml player channel, CEC
++  # and the output size.
++  moonfin_coreelec_platform:
++    path: ../coreelec-dart-plugins/moonfin_coreelec_platform
++  moonfin_shell:
++    path: ../coreelec-dart-plugins/moonfin_shell
++
+ dev_dependencies:
+   flutter_test:
+     sdk: flutter
+diff --git a/test/coreelec/coreelec_platform_test.dart b/test/coreelec/coreelec_platform_test.dart
+new file mode 100644
+index 000000000..839e6956c
+--- /dev/null
++++ b/test/coreelec/coreelec_platform_test.dart
+@@ -0,0 +1,54 @@
++import 'dart:io';
++
++import 'package:file_picker/file_picker.dart';
++// ignore: implementation_imports
++import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
++import 'package:flutter/foundation.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:moonfin/platform/coreelec/coreelec_platform.dart';
++import 'package:moonfin/util/platform_detection.dart';
++import 'package:package_info_plus/package_info_plus.dart';
++import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
++import 'package:url_launcher/url_launcher.dart';
++
++// registerCoreElecPlatform installs once per process, so the order of these
++// tests matters: the plain Linux case runs first.
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  late Directory data;
++  setUpAll(() => data = Directory.systemTemp.createTempSync('coreelec-data'));
++  tearDownAll(() => data.deleteSync(recursive: true));
++  tearDown(() {
++    PlatformDetection.debugSetCoreElec(null);
++    debugDefaultTargetPlatformOverride = null;
++  });
++
++  test('off CoreELEC the platform plugins are left alone', () {
++    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
++    final before = PathProviderPlatform.instance;
++    installCoreElecPlatformOverrides(dataDir: data.path);
++    expect(PathProviderPlatform.instance, same(before));
++    expect(FilePickerPlatform.instance, isNot(isA<CoreElecFilePicker>()));
++  });
++
++  test('on CoreELEC the shell package backs the platform plugins', () async {
++    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
++    PlatformDetection.debugSetCoreElec(true);
++    installCoreElecPlatformOverrides(dataDir: data.path);
++
++    final support = await PathProviderPlatform.instance
++        .getApplicationSupportPath();
++    expect(support, '${data.path}/support');
++    expect(Directory(support!).existsSync(), isTrue);
++
++    expect(FilePickerPlatform.instance, isA<CoreElecFilePicker>());
++    expect(await FilePicker.pickFiles(), isNull);
++
++    // Nothing can be opened on the box.
++    expect(await canLaunchUrl(Uri.parse('https://example.org')), isFalse);
++
++    final info = await PackageInfo.fromPlatform();
++    expect(info.appName, isNotEmpty);
++  });
++}

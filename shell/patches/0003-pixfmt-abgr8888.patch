@@ -1,0 +1,56 @@
+diff --git a/src/pixel_format.h b/src/pixel_format.h
+index 3ad991e..d7fdfb4 100644
+--- a/src/pixel_format.h
++++ b/src/pixel_format.h
+@@ -63,12 +63,13 @@ enum pixfmt {
+     PIXFMT_BGRX8888,
+     PIXFMT_RGBA8888,
+     PIXFMT_RGBX8888,
+-    PIXFMT_MAX = PIXFMT_RGBX8888,
++    PIXFMT_ABGR8888,
++    PIXFMT_MAX = PIXFMT_ABGR8888,
+     PIXFMT_COUNT = PIXFMT_MAX + 1
+ };
+ 
+ // Just a pedantic check so we don't update the pixfmt enum without changing PIXFMT_MAX
+-COMPILE_ASSERT(PIXFMT_MAX == PIXFMT_RGBX8888);
++COMPILE_ASSERT(PIXFMT_MAX == PIXFMT_ABGR8888);
+ 
+ // Vulkan doesn't support that many sRGB formats actually.
+ // There's two more (one packed and one non-packed) that aren't listed here.
+@@ -260,7 +261,24 @@ COMPILE_ASSERT(PIXFMT_MAX == PIXFMT_RGBX8888);
+       /*A*/ 0,                                   \
+       0,                                         \
+       /*GBM fourcc*/ GBM_FORMAT_RGBX8888,        \
+-      /*DRM fourcc*/ DRM_FORMAT_RGBX8888)
++      /*DRM fourcc*/ DRM_FORMAT_RGBX8888)        \
++    V("ABGR 8:8:8:8",                            \
++      "ABGR8888",                                \
++      PIXFMT_ABGR8888,                           \
++      /*bpp*/ 32,                                \
++      /*bit_depth*/ 24,                          \
++      /*opaque*/ false,                          \
++      /*Vulkan format*/ VK_FORMAT_UNDEFINED,     \
++      /*R*/ 8,                                   \
++      0,                                         \
++      /*G*/ 8,                                   \
++      8,                                         \
++      /*B*/ 8,                                   \
++      16,                                        \
++      /*A*/ 8,                                   \
++      24,                                        \
++      /*GBM fourcc*/ GBM_FORMAT_ABGR8888,        \
++      /*DRM fourcc*/ DRM_FORMAT_ABGR8888)
+ 
+ // make sure the macro list we defined has as many elements as the pixfmt enum.
+ #define __COUNT(...) +1
+@@ -268,6 +286,9 @@ COMPILE_ASSERT(0 PIXFMT_LIST(__COUNT) == PIXFMT_MAX + 1);
+ #undef __COUNT
+ 
+ static inline enum pixfmt pixfmt_opaque(enum pixfmt format) {
++    // ABGR8888 (Mali-G310 r44p0's only 8888 EGL config with alpha on GBM) has no opaque twin here on
++    // purpose: flutter-pi then never casts the bottom layer to an opaque framebuffer, so the primary
++    // plane keeps Flutter's alpha and a transparent region shows the video layer below it.
+     if (format == PIXFMT_ARGB8888) {
+         return PIXFMT_XRGB8888;
+     } else if (format == PIXFMT_ARGB4444) {

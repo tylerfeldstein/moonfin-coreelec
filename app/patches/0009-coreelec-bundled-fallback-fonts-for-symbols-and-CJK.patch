@@ -1,0 +1,209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Moonfin for CoreELEC <moonfin-coreelec@localhost>
+Date: Thu, 10 Dec 2026 11:59:49 -0500
+Subject: [PATCH 09/13] coreelec: bundled fallback fonts for symbols and CJK
+
+CoreELEC has only the Liberation fonts, and the engine finds no fallback for
+a missing character, so the rating star and others showed as a box. The theme
+now falls back to NotoSansCJK and NotoSansSymbols2, which Moonfin ships for
+subtitles. The fallback list also goes to the base of the text theme: on
+Linux, Flutter's typography has its own list, which replaced the theme's, so
+not even NotoSans was used. Text with no family uses Roboto instead of
+Liberation Sans.
+---
+ lib/ui/theme/app_theme.dart           |  29 +++++---
+ pubspec.yaml                          |  20 ++++++
+ test/coreelec/font_fallback_test.dart | 100 ++++++++++++++++++++++++++
+ 3 files changed, 139 insertions(+), 10 deletions(-)
+ create mode 100644 test/coreelec/font_fallback_test.dart
+
+diff --git a/lib/ui/theme/app_theme.dart b/lib/ui/theme/app_theme.dart
+index 32ee0843e..7c09ee18c 100644
+--- a/lib/ui/theme/app_theme.dart
++++ b/lib/ui/theme/app_theme.dart
+@@ -30,12 +30,30 @@ class AppTheme {
+   static String? _font(String? name) =>
+       _bundledFonts.contains(name) ? name : null;
+ 
++  // Roboto stops at about 900 codepoints and the pixel font at fewer, so
++  // NotoSans stands behind every theme for the wider Latin, Greek and
++  // Cyrillic a title can carry, then the CJK and symbol fonts shipped for
++  // subtitles, which a box without system fonts needs for its rating stars.
++  // The emoji fonts come after them, one per platform, since an emoji typed
++  // next to text otherwise shows as a box.
++  static const _fontFallback = [
++    'NotoSans',
++    'NotoSansCJK',
++    'NotoSansSymbols2',
++    'Apple Color Emoji',
++    'Segoe UI Emoji',
++    'Noto Color Emoji',
++  ];
++
+   static TextTheme _buildTextTheme(ThemeSpec spec) {
+     final c = spec.colors;
+     final font = _font(spec.fontFamily);
+     final base = ThemeData(
+       brightness: Brightness.dark,
+       fontFamily: font,
++      // Again here: on Linux, Flutter's typography brings its own fallbacks,
++      // and these styles replace the ones buildTheme makes.
++      fontFamilyFallback: _fontFallback,
+     ).textTheme;
+     final titles = spec.accentTitles;
+     final glow = spec.textGlow;
+@@ -110,16 +128,7 @@ class AppTheme {
+       },
+       brightness: Brightness.dark,
+       fontFamily: _font(spec.fontFamily),
+-      // Roboto stops at about 900 codepoints and the pixel font at fewer, so
+-      // NotoSans stands behind every theme for the wider Latin, Greek and
+-      // Cyrillic a title can carry. The emoji fonts come after it, one per
+-      // platform, since an emoji typed next to text otherwise shows as a box.
+-      fontFamilyFallback: const [
+-        'NotoSans',
+-        'Apple Color Emoji',
+-        'Segoe UI Emoji',
+-        'Noto Color Emoji',
+-      ],
++      fontFamilyFallback: _fontFallback,
+       colorScheme: ColorScheme.dark(
+         primary: c.accent,
+         secondary: JellyfinTokens.colors.secondary,
+diff --git a/pubspec.yaml b/pubspec.yaml
+index 0adbeb7e9..da3219ac6 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -367,6 +367,26 @@ flutter:
+           weight: 500
+         - asset: assets/fonts/ArchivoNarrow-Bold.ttf
+           weight: 700
++    # CoreELEC has only the Liberation fonts, and the engine has no system
++    # fallback there: a character missing from the families named here shows as
++    # a box. These two, already shipped for subtitles, stand behind NotoSans in
++    # the theme for CJK titles, arrows, stars, check marks and media symbols.
++    - family: NotoSansCJK
++      fonts:
++        - asset: assets/fonts/NotoSansCJK-Regular.otf
++    - family: NotoSansSymbols2
++      fonts:
++        - asset: assets/subtitle_fonts/NotoSansSymbols2-Regular.ttf
++    # The engine's first default family on Linux. Text styles with no family,
++    # such as a button's own textStyle, use it; without this they come out in
++    # Liberation Sans beside the Roboto of everything else.
++    - family: Ubuntu
++      fonts:
++        - asset: assets/fonts/Roboto-Regular.ttf
++        - asset: assets/fonts/Roboto-Medium.ttf
++          weight: 500
++        - asset: assets/fonts/Roboto-Bold.ttf
++          weight: 700
+     # The After Hours arcade's display face.
+     - family: Jersey10
+       fonts:
+diff --git a/test/coreelec/font_fallback_test.dart b/test/coreelec/font_fallback_test.dart
+new file mode 100644
+index 000000000..e50a01e18
+--- /dev/null
++++ b/test/coreelec/font_fallback_test.dart
+@@ -0,0 +1,100 @@
++import 'dart:io';
++import 'dart:typed_data';
++import 'dart:ui' as ui;
++
++import 'package:flutter/foundation.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:moonfin/ui/theme/app_theme.dart';
++import 'package:moonfin_design/moonfin_design.dart';
++
++// CoreELEC has no system font with symbols or CJK and the engine looks for no
++// other, so the theme must name bundled fonts that have them. As Linux: there
++// Flutter's own typography has fallbacks that can replace the theme's, and
++// flutter test is Android unless told otherwise.
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  const bundled = {
++    'Roboto': 'assets/fonts/Roboto-Regular.ttf',
++    'NotoSans': 'assets/fonts/NotoSans-Regular.ttf',
++    'NotoSansCJK': 'assets/fonts/NotoSansCJK-Regular.otf',
++    'NotoSansSymbols2': 'assets/subtitle_fonts/NotoSansSymbols2-Regular.ttf',
++  };
++
++  setUpAll(() async {
++    for (final MapEntry(key: family, value: path) in bundled.entries) {
++      final bytes = File(path).readAsBytesSync();
++      await (FontLoader(family)
++            ..addFont(Future.value(ByteData.sublistView(bytes))))
++          .load();
++    }
++  });
++
++  ThemeData linuxTheme() {
++    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
++    try {
++      return AppTheme.buildTheme(
++        ThemeRegistry.resolveById(ThemeRegistry.moonfinId),
++      );
++    } finally {
++      debugDefaultTargetPlatformOverride = null;
++    }
++  }
++
++  Future<int> ink(String text, TextStyle style) async {
++    final painter = TextPainter(
++      text: TextSpan(
++        text: text,
++        style: style.copyWith(fontSize: 100, color: Colors.white),
++      ),
++      textDirection: TextDirection.ltr,
++    )..layout();
++    final recorder = ui.PictureRecorder();
++    painter.paint(Canvas(recorder), const Offset(50, 50));
++    final image = await recorder.endRecording().toImage(400, 400);
++    final data = (await image.toByteData())!;
++    var lit = 0;
++    for (var i = 3; i < data.lengthInBytes; i += 4) {
++      if (data.getUint8(i) > 127) lit++;
++    }
++    return lit;
++  }
++
++  test('every text style of the theme falls back to the bundled fonts', () {
++    final text = linuxTheme().textTheme;
++    for (final style in [
++      text.displayLarge, text.headlineMedium, text.titleLarge,
++      text.bodyMedium, text.labelLarge, //
++    ]) {
++      expect(style!.fontFamilyFallback!.take(3), bundled.keys.skip(1));
++    }
++  });
++
++  test('symbols and CJK are drawn, not a box', () async {
++    final style = linuxTheme().textTheme.bodyMedium!;
++    for (final (char, family) in [
++      ('★', 'NotoSansCJK'), // rating star
++      ('✓', 'NotoSansCJK'), // check mark
++      ('日', 'NotoSansCJK'),
++      ('⏯', 'NotoSansSymbols2'), // play/pause
++      ('✗', 'NotoSansSymbols2'),
++    ]) {
++      final want = await ink(char, TextStyle(fontFamily: family));
++      final box = await ink(char, const TextStyle(fontFamily: 'Roboto'));
++      expect(want, isNot(closeTo(box, 20)), reason: 'no contrast for $char');
++      expect(await ink(char, style), closeTo(want, 20), reason: char);
++    }
++  });
++
++  test('the families are in pubspec.yaml', () {
++    final pubspec = File('pubspec.yaml').readAsStringSync();
++    for (final family in [...bundled.keys, 'Ubuntu']) {
++      expect(pubspec, contains('- family: $family\n'));
++    }
++    for (final asset in bundled.values) {
++      expect(pubspec, contains('- asset: $asset\n'));
++    }
++  });
++}

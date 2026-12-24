@@ -1,0 +1,29 @@
+diff --git a/src/modesetting.c b/src/modesetting.c
+index 4d3dc9c..0aabaf8 100644
+--- a/src/modesetting.c
++++ b/src/modesetting.c
+@@ -2716,8 +2716,22 @@ int kms_req_builder_push_fb_layer(
+                 drmModeAtomicAddProperty(builder->req, plane_id, plane->ids.alpha, plane->max_alpha);
+             }
+ 
+-            if (plane->has_blend_mode && plane->supported_blend_modes[kNone_DrmBlendMode]) {
+-                drmModeAtomicAddProperty(builder->req, plane_id, plane->ids.pixel_blend_mode, kNone_DrmBlendMode);
++            // Moonfin: upstream always scans the bottom layer out with blend mode "None", which makes the
++            // plane opaque whatever its alpha. FLUTTERPI_PRIMARY_BLEND=premultiplied (or coverage) keeps the
++            // alpha of a non-opaque layer, so a transparent region of the UI shows the video layer below the
++            // plane (the meson amvideo layer on the AM9 Pro). Flutter renders premultiplied alpha; Kodi, which
++            // writes straight alpha, leaves the meson primary plane at "Coverage".
++            enum drm_blend_mode bottom_blend = kNone_DrmBlendMode;
++            const char *blend_env = getenv("FLUTTERPI_PRIMARY_BLEND");
++            if (blend_env != NULL && !get_pixfmt_info(layer->format)->is_opaque) {
++                if (streq(blend_env, "premultiplied")) {
++                    bottom_blend = kPremultiplied_DrmBlendMode;
++                } else if (streq(blend_env, "coverage")) {
++                    bottom_blend = kCoverage_DrmBlendMode;
++                }
++            }
++            if (plane->has_blend_mode && plane->supported_blend_modes[bottom_blend]) {
++                drmModeAtomicAddProperty(builder->req, plane_id, plane->ids.pixel_blend_mode, bottom_blend);
+             }
+         }
+     }

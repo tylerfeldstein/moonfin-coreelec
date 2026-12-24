@@ -1,0 +1,378 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Moonfin for CoreELEC <moonfin-coreelec@localhost>
+Date: Wed, 9 Dec 2026 17:53:46 -0500
+Subject: [PATCH 04/13] coreelec: register AmlogicPlayerBackend
+
+On CoreELEC registerPlaybackModule() builds AmlogicPlayerBackend as the
+only backend: it is the initial one, the selector returns it for every
+resolution, and no media_kit backend is constructed. The Dolby Vision
+transcode selector returns early there. The backend itself is a stub
+that answers the CoreELEC device profile and reports play as an error;
+The next patch fills in the platform channel in the same file.
+---
+ lib/di/modules/playback_module.dart           |  27 ++-
+ lib/playback/amlogic_player_backend.dart      | 200 ++++++++++++++++++
+ .../coreelec/amlogic_player_backend_test.dart |  76 +++++++
+ 3 files changed, 299 insertions(+), 4 deletions(-)
+ create mode 100644 lib/playback/amlogic_player_backend.dart
+ create mode 100644 test/coreelec/amlogic_player_backend_test.dart
+
+diff --git a/lib/di/modules/playback_module.dart b/lib/di/modules/playback_module.dart
+index 39772b34a..83dc2a5dd 100644
+--- a/lib/di/modules/playback_module.dart
++++ b/lib/di/modules/playback_module.dart
+@@ -37,6 +37,7 @@ import '../../playback/apple_player_ui.dart';
+ import '../../playback/native_apple_player_backend.dart';
+ import '../../playback/auto_bitrate_service.dart';
+ import '../../playback/aether_backend.dart';
++import '../../playback/amlogic_player_backend.dart';
+ import '../../playback/media_kit_player_backend.dart';
+ import '../../playback/media3_player_backend.dart';
+ import '../../playback/offline_stream_resolver.dart';
+@@ -117,6 +118,12 @@ String? dolbyVisionTranscodeReason(
+   StreamResolutionResult resolution,
+   UserPreferences prefs,
+ ) {
++  // CoreELEC decodes every Dolby Vision profile, 7 with its enhancement layer
++  // included, so nothing on it is ever sent to the server for this. Spelled
++  // out so the Android test below can change without reaching the box.
++  if (PlatformDetection.isCoreElec) {
++    return null;
++  }
+   if (!(PlatformDetection.isAndroid && PlatformDetection.isTV)) {
+     return null;
+   }
+@@ -396,8 +403,14 @@ void registerPlaybackModule() {
+   Media3PlayerBackend? media3Backend;
+   NativeApplePlayerBackend? nativeApplePlayerBackend;
+   AetherBackend? iosBackend;
+-
+-  if (PlatformDetection.isAppleTV) {
++  AmlogicPlayerBackend? amlogicBackend;
++
++  if (PlatformDetection.isCoreElec) {
++    // libmoonfin_aml in the flutter-pi shell plays everything on CoreELEC:
++    // video, music, audiobooks and live TV. media_kit is not on the box.
++    amlogicBackend = AmlogicPlayerBackend(prefs);
++    _getIt.registerSingleton<AmlogicPlayerBackend>(amlogicBackend);
++  } else if (PlatformDetection.isAppleTV) {
+     nativeApplePlayerBackend = NativeApplePlayerBackend(prefs);
+     _getIt.registerSingleton<NativeApplePlayerBackend>(nativeApplePlayerBackend);
+     // Backs the Flutter player option. It sits idle until a video picks it.
+@@ -433,13 +446,14 @@ void registerPlaybackModule() {
+       PlatformDetection.isAndroid &&
+       prefs.get(UserPreferences.playbackEnginePreference) ==
+           PlaybackEnginePreference.media3;
+-  final PlayerBackend initialBackend = PlatformDetection.isAppleTV
++  final PlayerBackend initialBackend = amlogicBackend ??
++      (PlatformDetection.isAppleTV
+       ? nativeApplePlayerBackend!
+       : (PlatformDetection.isIOS || PlatformDetection.isMacOS)
+       ? iosBackend!
+       : PlatformDetection.isWeb
+       ? (htmlBackend ?? backend!)
+-      : (useMedia3ByDefault ? media3Backend! : backend!);
++      : (useMedia3ByDefault ? media3Backend! : backend!));
+   _getIt.registerSingleton<PlayerBackend>(initialBackend);
+ 
+   final manager = PlaybackManager()
+@@ -574,6 +588,11 @@ void registerPlaybackModule() {
+ 
+   manager.setBackend(initialBackend);
+   manager.setBackendSelector((resolution, currentBackend) {
++    if (PlatformDetection.isCoreElec) {
++      if (currentBackend is AmlogicPlayerBackend) return currentBackend;
++      return _getIt<AmlogicPlayerBackend>();
++    }
++
+     if (PlatformDetection.isAppleTV) {
+       // Music and audiobooks keep the native player whichever video player
+       // is picked.
+diff --git a/lib/playback/amlogic_player_backend.dart b/lib/playback/amlogic_player_backend.dart
+new file mode 100644
+index 000000000..ed5158aa8
+--- /dev/null
++++ b/lib/playback/amlogic_player_backend.dart
+@@ -0,0 +1,200 @@
++import 'dart:async';
++
++import 'package:playback_core/playback_core.dart';
++
++import '../preference/user_preferences.dart';
++import 'coreelec_device_profile.dart';
++
++/// Plays through libmoonfin_aml, the Amlogic player inside the flutter-pi
++/// shell on CoreELEC. Registered by
++/// registerPlaybackModule() when PlatformDetection.isCoreElec is true, as the
++/// only backend on that platform.
++///
++/// This is the part 1 stub: it registers, answers the device profile, and
++/// reports an idle player. A later patch replaces the playback members with
++/// the platform channel and keeps the class name, the
++/// constructor and getDeviceProfile.
++class AmlogicPlayerBackend extends PlayerBackend {
++  AmlogicPlayerBackend(this._prefs);
++
++  /// The method channel the shell plugin answers.
++  static const String methodChannelName = 'moonfin/aml_player';
++
++  /// The event channel carrying the player's JSON events unchanged.
++  static const String eventChannelName = 'moonfin/aml_player/events';
++
++  final UserPreferences _prefs;
++
++  final StreamController<Duration> _position =
++      StreamController<Duration>.broadcast();
++  final StreamController<Duration> _duration =
++      StreamController<Duration>.broadcast();
++  final StreamController<Duration> _buffer =
++      StreamController<Duration>.broadcast();
++  final StreamController<bool> _playing = StreamController<bool>.broadcast();
++  final StreamController<bool> _buffering = StreamController<bool>.broadcast();
++  final StreamController<bool> _completed = StreamController<bool>.broadcast();
++  final StreamController<Map<String, dynamic>> _errors =
++      StreamController<Map<String, dynamic>>.broadcast();
++
++  double _speed = 1;
++
++  @override
++  Map<String, dynamic> getDeviceProfile({
++    bool useProgressiveTranscode = false,
++  }) {
++    return CoreElecDeviceProfile.build(
++      maxBitrateMbps: int.tryParse(_prefs.get(UserPreferences.maxBitrate)),
++      pgsDirectPlay: _prefs.get(UserPreferences.pgsDirectPlay),
++      assDirectPlay: _prefs.get(UserPreferences.assDirectPlay),
++    );
++  }
++
++  @override
++  Future<void> play(
++    dynamic mediaItem, {
++    Duration startPosition = Duration.zero,
++  }) async {
++    // Reported on the error stream the way a real open failure will be, so
++    // the player screen shows its error rather than hanging on a spinner.
++    _errors.add(const <String, dynamic>{
++      'code': 'not_implemented',
++      'message': 'AmlogicPlayerBackend playback is in the next patch',
++      'recoverable': false,
++    });
++    throw UnimplementedError('AmlogicPlayerBackend.play is in the next patch');
++  }
++
++  @override
++  Future<void> resume() async {}
++
++  @override
++  Future<void> pause() async {}
++
++  @override
++  Future<void> stop() async {}
++
++  @override
++  Future<void> seekTo(Duration position) async {}
++
++  @override
++  Duration get position => Duration.zero;
++
++  @override
++  Duration get duration => Duration.zero;
++
++  @override
++  Duration get buffer => Duration.zero;
++
++  @override
++  bool get isPlaying => false;
++
++  @override
++  bool get isBuffering => false;
++
++  @override
++  double get playbackSpeed => _speed;
++
++  @override
++  Stream<Duration> get positionStream => _position.stream;
++
++  @override
++  Stream<Duration> get durationStream => _duration.stream;
++
++  @override
++  Stream<Duration> get bufferStream => _buffer.stream;
++
++  @override
++  Stream<bool> get playingStream => _playing.stream;
++
++  @override
++  Stream<bool> get bufferingStream => _buffering.stream;
++
++  @override
++  Stream<bool> get completedStream => _completed.stream;
++
++  @override
++  Stream<Map<String, dynamic>>? get errorStream => _errors.stream;
++
++  @override
++  Future<void> setPlaybackSpeed(double speed) async => _speed = speed;
++
++  @override
++  Future<void> setAudioTrack(int index) async {}
++
++  @override
++  Future<void> setSubtitleTrack(
++    int index, {
++    bool isBitmapSubtitle = false,
++    String? subtitleCodec,
++    bool isExternalSubtitle = false,
++    String? externalSubtitleUrl,
++  }) async {}
++
++  @override
++  Future<void> disableSubtitleTrack() async {}
++
++  @override
++  Future<void> waitForTracksReady() async {}
++
++  @override
++  Future<void> waitForEmbeddedSubtitleCount(int count) async {}
++
++  @override
++  Future<void> setVolume(double volume) async {}
++
++  @override
++  Future<void> setAudioDelay(double seconds) async {}
++
++  @override
++  Future<void> setSubtitleDelay(double seconds) async {}
++
++  @override
++  Future<void> addExternalSubtitle(
++    String url, {
++    String? title,
++    String? language,
++    String? codec,
++  }) async {}
++
++  @override
++  Future<void> configureSubtitleStyle({
++    int? textColor,
++    int? backgroundColor,
++    int? strokeColor,
++    double? fontSize,
++    int? fontWeight,
++    double? verticalOffset,
++    double? strokeScale,
++    int? shadowColor,
++    double? shadowOffset,
++    double? shadowBlur,
++    String? fontFamily,
++  }) async {}
++
++  @override
++  Future<void> setSubtitleRendererMode(SubtitleRendererMode mode) async {}
++
++  /// libmoonfin_aml switches audio and subtitle streams in place.
++  @override
++  bool get supportsRuntimeTrackSelection => true;
++
++  /// PGS and DVB are decoded by the player into RGBA overlays.
++  @override
++  bool get canRenderBitmapSubtitles => true;
++
++  /// The player demuxes every stream of the original file itself.
++  @override
++  bool get demuxesEmbeddedSubtitles => true;
++
++  @override
++  void dispose() {
++    _position.close();
++    _duration.close();
++    _buffer.close();
++    _playing.close();
++    _buffering.close();
++    _completed.close();
++    _errors.close();
++  }
++}
+diff --git a/test/coreelec/amlogic_player_backend_test.dart b/test/coreelec/amlogic_player_backend_test.dart
+new file mode 100644
+index 000000000..acb10637e
+--- /dev/null
++++ b/test/coreelec/amlogic_player_backend_test.dart
+@@ -0,0 +1,76 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:jellyfin_preference/jellyfin_preference.dart';
++import 'package:moonfin/playback/amlogic_player_backend.dart';
++import 'package:moonfin/preference/user_preferences.dart';
++import 'package:playback_core/playback_core.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++
++Future<UserPreferences> _prefs([Map<String, Object> values = const {}]) async {
++  SharedPreferences.setMockInitialValues(<String, Object>{
++    'pref_last_server_id': 'srv1',
++    'pref_last_user_id': 'usr1',
++    ...values,
++  });
++  final store = PreferenceStore();
++  await store.init();
++  return UserPreferences(store);
++}
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  test('is a PlayerBackend that renders bitmap subtitles itself', () async {
++    final backend = AmlogicPlayerBackend(await _prefs());
++    addTearDown(backend.dispose);
++    expect(backend, isA<PlayerBackend>());
++    expect(backend.canRenderBitmapSubtitles, isTrue);
++    expect(backend.supportsRuntimeTrackSelection, isTrue);
++    expect(backend.demuxesEmbeddedSubtitles, isTrue);
++  });
++
++  test('uses the channel names of the shell', () {
++    expect(AmlogicPlayerBackend.methodChannelName, 'moonfin/aml_player');
++    expect(
++      AmlogicPlayerBackend.eventChannelName,
++      'moonfin/aml_player/events',
++    );
++  });
++
++  test('device profile is the CoreELEC one with the default bitrate', () async {
++    final backend = AmlogicPlayerBackend(await _prefs());
++    addTearDown(backend.dispose);
++    final profile = backend.getDeviceProfile();
++    expect(profile['Name'], 'Moonfin CoreELEC');
++    expect(profile['MaxStreamingBitrate'], 120000000);
++  });
++
++  test('device profile follows the bitrate and subtitle settings', () async {
++    final prefs = await _prefs();
++    await prefs.set(UserPreferences.maxBitrate, '40');
++    await prefs.set(UserPreferences.pgsDirectPlay, false);
++    final backend = AmlogicPlayerBackend(prefs);
++    addTearDown(backend.dispose);
++    final profile = backend.getDeviceProfile();
++    expect(profile['MaxStreamingBitrate'], 40000000);
++    final pgs = (profile['SubtitleProfiles'] as List)
++        .cast<Map<String, dynamic>>()
++        .where((s) => s['Format'] == 'pgssub')
++        .map((s) => s['Method'])
++        .toSet();
++    expect(pgs, <String>{'Encode'});
++  });
++
++  test('the stub reports play as an error instead of hanging', () async {
++    final backend = AmlogicPlayerBackend(await _prefs());
++    addTearDown(backend.dispose);
++    final errors = <Map<String, dynamic>>[];
++    final sub = backend.errorStream!.listen(errors.add);
++    addTearDown(sub.cancel);
++    await expectLater(
++      backend.play(const <String, dynamic>{'url': 'http://x/'}),
++      throwsUnimplementedError,
++    );
++    await Future<void>.delayed(Duration.zero);
++    expect(errors.single['code'], 'not_implemented');
++  });
++}

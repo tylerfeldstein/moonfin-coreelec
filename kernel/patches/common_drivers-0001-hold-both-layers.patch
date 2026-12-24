@@ -1,0 +1,205 @@
+From c6e3ac5b689d87cd132f7a04f3e8db4510f67b8f Mon Sep 17 00:00:00 2001
+From: Tyler Feldstein <62386566+tylerfeldstein@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:50:49 -0500
+Subject: [PATCH] video_sink: hold both Dolby Vision layers of the last picture
+
+At a seek the decoder goes away and the last picture stays on screen. Only
+the base layer was held: the enhancement plane was switched off, or its
+buffer was freed, while the core still composed both. The screen went black
+until the next picture.
+
+Copy the enhancement frame as the base frame already is, hand both to the
+keeper, and release the enhancement when the base is released, replaced or
+could not be kept. The metadata goes with the decoder too, so keep the
+setting the held picture is shown with instead of falling back to SDR.
+---
+ .../media/enhancement/amdolby_vision/amdv.c   | 12 ++++
+ drivers/media/video_sink/video.c              | 58 +++++++++++++++----
+ drivers/media/video_sink/video_func.c         |  7 +++
+ drivers/media/video_sink/video_keeper.c       |  8 +++
+ drivers/media/video_sink/video_priv.h         |  2 +
+ 5 files changed, 75 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/media/enhancement/amdolby_vision/amdv.c b/drivers/media/enhancement/amdolby_vision/amdv.c
+index 3eb03aa..e5d4813 100644
+--- a/drivers/media/enhancement/amdolby_vision/amdv.c
++++ b/drivers/media/enhancement/amdolby_vision/amdv.c
+@@ -9774,6 +9774,18 @@ int amdv_parse_metadata_v2_stb(struct vframe_s *vf,
+ 			src_format = dv_inst[dv_id].src_format;
+ 		}
+ 
++		/*
++		 * A held picture outlives the decoder and its metadata. It is
++		 * still Dolby Vision: keep the setting it is shown with.
++		 */
++		if (toggle_mode != 1 && meta_flag_bl && meta_flag_el &&
++		    get_vframe_src_fmt(vf) == VFRAME_SIGNAL_FMT_DOVI &&
++		    !dv_inst[dv_id].last_total_md_size) {
++			if (debug_dolby & 2)
++				pr_dv_dbg("held vf %p, keep setting\n", vf);
++			return -1;
++		}
++
+ 		if (src_format != FORMAT_DOVI && is_primesl_frame(vf)) {
+ 			src_format = FORMAT_PRIMESL;
+ 			src_bdp = 10;
+diff --git a/drivers/media/video_sink/video.c b/drivers/media/video_sink/video.c
+index 474e140..dce779f 100644
+--- a/drivers/media/video_sink/video.c
++++ b/drivers/media/video_sink/video.c
+@@ -1025,6 +1025,32 @@ static bool has_receive_dummy_vframe(void)
+ 	return false;
+ }
+ 
++/*
++ * Copy the enhancement picture on screen, as vf_local[0] is for the base, so
++ * that both survive the decoder. Returns the copy, or NULL when there is none.
++ */
++static struct vframe_s *hold_dvel_frame(void)
++{
++	if (!cur_dispbuf2 || !cur_dispbuf[0] || !is_amdv_enable() ||
++	    !is_amdv_on())
++		return NULL;
++
++	if (cur_dispbuf2 != &vf_local2) {
++		vf_local2 = *cur_dispbuf2;
++		vf_local2.vf_ext = NULL;
++		vf_local2.uvm_vf = NULL;
++		cur_dispbuf2 = &vf_local2;
++	}
++	return cur_dispbuf2;
++}
++
++/* vsync is held off by video_unreg_flag, or is the caller */
++void release_held_dvel_frame(void)
++{
++	cur_dispbuf2 = NULL;
++	dvel_swap_frame(NULL);
++}
++
+ static void video_vf_unreg_provider(void)
+ {
+ 	ulong flags;
+@@ -1137,17 +1163,13 @@ static void video_vf_unreg_provider(void)
+ 		cur_dispbuf[0]->video_angle = 0;
+ 	}
+ 
+-	if (cur_dispbuf2)
+-		need_disable_vd[1] = true;
+-	if (is_amdv_enable()) {
+-		if (cur_dispbuf2 == &vf_local2) {
+-			cur_dispbuf2 = NULL;
+-		} else if (cur_dispbuf2) {
+-			vf_local2 = *cur_dispbuf2;
+-			el_vf = &vf_local2;
+-		}
+-		cur_dispbuf2 = NULL;
+-	}
++	/*
++	 * The held picture is a pair: the core composes both planes, so the
++	 * enhancement plane has to stay on for as long as the base is shown.
++	 */
++	el_vf = hold_dvel_frame();
++	if (!el_vf && cur_dispbuf2)
++		release_held_dvel_frame();
+ 	if (trickmode_fffb) {
+ 		atomic_set(&trickmode_framedone, 0);
+ 		to_notify_trick_wait = false;
+@@ -1233,6 +1255,12 @@ static void video_vf_unreg_provider(void)
+ 		keeped = vf_keep_current
+ 			(cur_dispbuf[0], el_vf);
+ 
++	/* never show a plane whose buffer is not kept, or one without its base */
++	if (el_vf &&
++	    (!layer1_used || !cur_dispbuf[0] || keeped <= 0 ||
++	     (blackout[0] | force_blackout) || !video_keeper_el_kept(0)))
++		release_held_dvel_frame();
++
+ 	pr_info("%s: vd1 used: %s, vd2 used: %s, vd3 used: %s, keep_ret:%d, black_out:%d, cur_dispbuf:%p\n",
+ 		__func__,
+ 		layer1_used ? "true" : "false",
+@@ -1309,6 +1337,7 @@ static void video_vf_unreg_provider(void)
+ static void video_vf_light_unreg_provider(int need_keep_frame)
+ {
+ 	ulong flags;
++	struct vframe_s *el_vf;
+ 	int ret = 0;
+ #ifdef CONFIG_AMLOGIC_MEDIA_VSYNC_RDMA
+ 	int i;
+@@ -1403,6 +1432,9 @@ static void video_vf_light_unreg_provider(int need_keep_frame)
+ 		}
+ 		cur_dispbuf[0] = &vf_local[0];
+ 	}
++	el_vf = hold_dvel_frame();
++	if (!el_vf && cur_dispbuf2)
++		release_held_dvel_frame();
+ 	spin_unlock_irqrestore(&lock, flags);
+ 
+ 	if (need_keep_frame) {
+@@ -1411,10 +1443,12 @@ static void video_vf_light_unreg_provider(int need_keep_frame)
+ 			unsigned int result;
+ 
+ 			result = vf_keep_current
+-				(cur_dispbuf[0], NULL);
++				(cur_dispbuf[0], el_vf);
+ 			if (result == 0)
+ 				pr_info("%s: keep cur_disbuf failed\n",
+ 					__func__);
++			if (el_vf && (result == 0 || !video_keeper_el_kept(0)))
++				release_held_dvel_frame();
+ 		}
+ 	}
+ 	atomic_dec(&video_unreg_flag);
+diff --git a/drivers/media/video_sink/video_func.c b/drivers/media/video_sink/video_func.c
+index b82afd8..b7ab043 100644
+--- a/drivers/media/video_sink/video_func.c
++++ b/drivers/media/video_sink/video_func.c
+@@ -4040,6 +4040,13 @@ static void do_vd1_swap_frame(u8 layer_id,
+ 		dvel_swap_frame(cur_dispbuf2);
+ #endif
+ 	}
++#ifdef CONFIG_AMLOGIC_MEDIA_ENHANCEMENT_DOLBYVISION
++	/* the held enhancement picture goes with the held base picture */
++	if (cur_dispbuf2 == &vf_local2 &&
++	    (!is_amdv_on() || !get_video_enabled(0) ||
++	     vd_layer[0].dispbuf != &vf_local[0]))
++		release_held_dvel_frame();
++#endif
+ 	if (vd_layer[0].switch_vd2_vf)
+ 		new_frame = video_lcevc.enhance_vf;
+ 
+diff --git a/drivers/media/video_sink/video_keeper.c b/drivers/media/video_sink/video_keeper.c
+index e48cae2..09ded9e 100644
+--- a/drivers/media/video_sink/video_keeper.c
++++ b/drivers/media/video_sink/video_keeper.c
+@@ -874,6 +874,14 @@ static void video_keeper_update_keeper_mem(void *mem_handle,
+ 	}
+ }
+ 
++bool video_keeper_el_kept(u8 layer_id)
++{
++	if (layer_id >= MAX_VD_LAYER)
++		return false;
++	return keep_el_id[layer_id] > 0 || keep_el_head_id[layer_id] > 0 ||
++		keep_el_dw_id[layer_id] > 0;
++}
++
+ static int video_keeper_frame_keep_locked(u8 layer_id,
+ 	struct vframe_s *cur_buf,
+ 	struct vframe_s *cur_buf_el)
+diff --git a/drivers/media/video_sink/video_priv.h b/drivers/media/video_sink/video_priv.h
+index 9331771..0afe641 100644
+--- a/drivers/media/video_sink/video_priv.h
++++ b/drivers/media/video_sink/video_priv.h
+@@ -1068,6 +1068,8 @@ extern int toggle_3d_fa_frame;
+ extern bool reverse;
+ extern struct vframe_s vf_local[MAX_VD_LAYER];
+ extern struct vframe_s vf_local2;
++void release_held_dvel_frame(void);
++bool video_keeper_el_kept(u8 layer_id);
+ extern struct vframe_s vf_local_ext[MAX_VD_LAYER];
+ 
+ extern struct vframe_s *cur_dispbuf[MAX_VD_LAYER];
+-- 
+2.54.0 (Apple Git-157)
+

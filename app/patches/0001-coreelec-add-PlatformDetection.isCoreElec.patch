@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Moonfin for CoreELEC <moonfin-coreelec@localhost>
+Date: Wed, 9 Dec 2026 17:50:45 -0500
+Subject: [PATCH 01/13] coreelec: add PlatformDetection.isCoreElec
+
+MOONFIN_PLATFORM=coreelec, set by the CoreELEC systemd unit, marks the
+flutter-pi build on the Ugoos AM9 Pro. It forces the TV layout, takes the
+box out of isDesktop and out of the layout override, and turns off games
+and media_kit (supportsMediaKit).
+---
+ lib/util/os_version_io.dart                   |  8 +++
+ lib/util/os_version_stub.dart                 |  2 +
+ lib/util/platform_detection.dart              | 36 +++++++++++--
+ .../platform_detection_coreelec_test.dart     | 51 +++++++++++++++++++
+ 4 files changed, 93 insertions(+), 4 deletions(-)
+ create mode 100644 test/coreelec/platform_detection_coreelec_test.dart
+
+diff --git a/lib/util/os_version_io.dart b/lib/util/os_version_io.dart
+index aac50824e..6be8a8fdf 100644
+--- a/lib/util/os_version_io.dart
++++ b/lib/util/os_version_io.dart
+@@ -11,6 +11,14 @@ int osMajorVersion() {
+ 
+ String osVersionRaw() => Platform.operatingSystemVersion;
+ 
++/// MOONFIN_PLATFORM from the process environment, or null when unset. The
++/// CoreELEC systemd unit sets it to `coreelec`.
++String? moonfinPlatformEnvironment() {
++  final value = Platform.environment['MOONFIN_PLATFORM'];
++  if (value == null || value.isEmpty) return null;
++  return value;
++}
++
+ /// FLATPAK_ID, unless this binary isn't the Flatpak's own: a native build
+ /// started from some other Flatpak's terminal inherits that app's ID. Same rule
+ /// as my_application_resolve_id in linux/runner/my_application.cc.
+diff --git a/lib/util/os_version_stub.dart b/lib/util/os_version_stub.dart
+index 4fff75f36..1f7de8e67 100644
+--- a/lib/util/os_version_stub.dart
++++ b/lib/util/os_version_stub.dart
+@@ -2,6 +2,8 @@ int osMajorVersion() => 0;
+ 
+ String osVersionRaw() => '';
+ 
++String? moonfinPlatformEnvironment() => null;
++
+ String? linuxFlatpakAppId() => null;
+ 
+ bool linuxIsSnap() => false;
+diff --git a/lib/util/platform_detection.dart b/lib/util/platform_detection.dart
+index 3c0b3ec8d..e086076f9 100644
+--- a/lib/util/platform_detection.dart
++++ b/lib/util/platform_detection.dart
+@@ -25,6 +25,24 @@ class PlatformDetection {
+   /// enabled only in that package.
+   static const bool isForcedTv = bool.fromEnvironment('MOONFIN_FORCE_TV');
+ 
++  /// True on the Ugoos AM9 Pro running CoreELEC, where Moonfin runs under
++  /// flutter-pi with no desktop and plays through libmoonfin_aml. The systemd
++  /// unit sets MOONFIN_PLATFORM=coreelec. The flutter-pi build still reports
++  /// Linux, so this is what tells the two apart: it forces the TV layout and
++  /// turns off what a desktop Linux build would start (window_manager,
++  /// screen_retriever, MPRIS, gamepads, media_kit, file picker, games).
++  static bool get isCoreElec =>
++      _coreElecOverride ??
++      (isLinux &&
++          (_coreElecEnvironment ??=
++              moonfinPlatformEnvironment()?.toLowerCase() == 'coreelec'));
++  static bool? _coreElecEnvironment;
++  static bool? _coreElecOverride;
++
++  /// Lets a test stand in for the environment variable. Null restores it.
++  @visibleForTesting
++  static void debugSetCoreElec(bool? value) => _coreElecOverride = value;
++
+   static bool get isAndroid =>
+       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+   static bool get isIOS =>
+@@ -60,7 +78,9 @@ class PlatformDetection {
+   static bool get isLinuxX11 => linuxSessionType == 'x11';
+ 
+   static bool get isMobile => (isAndroid || isIOS) && !_isTv;
+-  static bool get isDesktop => isMacOS || isWindows || isLinux;
++  /// False on CoreELEC: it is Linux, but a TV box with no window system.
++  static bool get isDesktop =>
++      isMacOS || isWindows || (isLinux && !isCoreElec);
+ 
+   /// True on Apple platforms (iOS/iPadOS/macOS) where the UI should adopt a
+   /// Cupertino/liquid-glass look. Apple TV is excluded — it uses the leanback
+@@ -72,7 +92,7 @@ class PlatformDetection {
+   static bool get systemDecidesPassthrough => isApple || isAppleTV;
+ 
+   static bool get isTV {
+-    if (isAppleTV || isForcedTv) {
++    if (isAppleTV || isForcedTv || isCoreElec) {
+       return true;
+     }
+     return switch (_interfaceLayout) {
+@@ -99,12 +119,19 @@ class PlatformDetection {
+   static InterfaceLayout _interfaceLayout = InterfaceLayout.automatic;
+   static void setInterfaceLayout(InterfaceLayout value) =>
+       _interfaceLayout = value;
+-  static bool get canOverrideInterfaceLayout => isAndroid || isDesktop;
++  static bool get canOverrideInterfaceLayout =>
++      !isCoreElec && (isAndroid || isDesktop);
+ 
+   /// Games play via EmulatorJS in a WebView everywhere except tvOS, which has
+   /// no WebKit and uses the native libretro bridge instead. Per-system support
+   /// on tvOS is gated by the bundled-core map in util/game_cores.dart.
+-  static bool get gamesPlaybackSupported => true;
++  /// CoreELEC has neither a WebView nor the libretro bridge.
++  static bool get gamesPlaybackSupported => !isCoreElec;
++
++  /// Whether media_kit (libmpv) may be used at all. CoreELEC ships no libmpv:
++  /// video plays through AmlogicPlayerBackend, and previews, trailers and
++  /// theme music are off.
++  static bool get supportsMediaKit => !isCoreElec;
+ 
+   static final Set<String> _displayHdrTypes = <String>{};
+   static final Map<String, dynamic> _mediaCodecCapabilities =
+@@ -409,6 +436,7 @@ class PlatformDetection {
+   }
+ 
+   static bool get _hasMobileFormFactor {
++    if (isCoreElec) return false;
+     if (_interfaceLayout == InterfaceLayout.phone) return true;
+     if (_interfaceLayout == InterfaceLayout.desktop) return false;
+     if (isDesktop) return false;
+diff --git a/test/coreelec/platform_detection_coreelec_test.dart b/test/coreelec/platform_detection_coreelec_test.dart
+new file mode 100644
+index 000000000..a4b087925
+--- /dev/null
++++ b/test/coreelec/platform_detection_coreelec_test.dart
+@@ -0,0 +1,51 @@
++import 'package:flutter/foundation.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:moonfin/util/platform_detection.dart';
++
++void main() {
++  tearDown(() {
++    PlatformDetection.debugSetCoreElec(null);
++    PlatformDetection.setInterfaceLayout(InterfaceLayout.automatic);
++    debugDefaultTargetPlatformOverride = null;
++  });
++
++  test('a plain Linux test run is not CoreELEC', () {
++    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
++    // flutter test does not set MOONFIN_PLATFORM.
++    expect(PlatformDetection.isCoreElec, isFalse);
++    expect(PlatformDetection.isDesktop, isTrue);
++    expect(PlatformDetection.supportsMediaKit, isTrue);
++    expect(PlatformDetection.gamesPlaybackSupported, isTrue);
++  });
++
++  test('CoreELEC is a TV, not a desktop, whatever layout is stored', () {
++    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
++    PlatformDetection.debugSetCoreElec(true);
++    for (final layout in InterfaceLayout.values) {
++      PlatformDetection.setInterfaceLayout(layout);
++      expect(PlatformDetection.isTV, isTrue, reason: layout.name);
++      expect(PlatformDetection.useLeanbackUi, isTrue, reason: layout.name);
++      expect(PlatformDetection.useDesktopUi, isFalse, reason: layout.name);
++      expect(PlatformDetection.useMobileUi, isFalse, reason: layout.name);
++    }
++    expect(PlatformDetection.isLinux, isTrue);
++    expect(PlatformDetection.isDesktop, isFalse);
++    expect(PlatformDetection.isMobile, isFalse);
++    expect(PlatformDetection.canOverrideInterfaceLayout, isFalse);
++  });
++
++  test('CoreELEC turns off games, media_kit and offline downloads', () {
++    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
++    PlatformDetection.debugSetCoreElec(true);
++    expect(PlatformDetection.gamesPlaybackSupported, isFalse);
++    expect(PlatformDetection.supportsMediaKit, isFalse);
++    expect(PlatformDetection.supportsOfflineDownloads, isFalse);
++    expect(PlatformDetection.useNativeVideoSurface, isFalse);
++    expect(PlatformDetection.supportsNativeHdrWindow, isFalse);
++  });
++
++  test('the environment value is only honoured on Linux', () {
++    debugDefaultTargetPlatformOverride = TargetPlatform.android;
++    expect(PlatformDetection.isCoreElec, isFalse);
++  });
++}
