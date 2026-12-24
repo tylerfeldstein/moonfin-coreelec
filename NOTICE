@@ -24,12 +24,14 @@ player            GPL-2.0-or-later. Some files were adapted from Kodi (Team Kodi
 kernel/patches    Changes to CoreELEC's Linux kernel, common_drivers and media_modules-aml
                   GPL-2.0, as the code they change.
                   common_drivers-0003 is by scm2ejm.
+                  bluez-0001 changes BlueZ's hciattach, http://www.bluez.org
+                  GPL-2.0-or-later, as the code it changes.
 
 
 Downloaded by the build and not part of this repository
 
 Moonfin-Core, flutter-pi, Flutter, the engine from ardera/flutter-ci and
-CoreELEC's libraries and kernel, each under its own license. libamcodec
+CoreELEC's libraries and kernel, and BlueZ, each under its own license. libamcodec
 (Amlogic) and libMali (Arm) are proprietary. They are copied from your own
 CoreELEC to build against, and are not part of the result.
 
