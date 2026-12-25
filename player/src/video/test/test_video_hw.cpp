@@ -1065,6 +1065,49 @@ TEST(a_nearly_empty_buffer_does_not_hold_up_the_start)
   check_restored(events(R.rec));
 }
 
+// Trailers before a film: the mode stays from one title to the next, and
+// goes back once at the end. After HDR it goes back at once.
+TEST(mode_kept_for_the_next_title)
+{
+  reset_world();
+  long from = log_size();
+  int drm_fd = memfd_create("maml-fake-drm", MFD_CLOEXEC);
+  PlayerOptions opts;
+  Hooks hooks;
+  std::unique_ptr<AvSync> sync = create_av_sync();
+  ModuleContext ctx;
+  ctx.drm_fd = drm_fd;
+  ctx.shell_owns_drm = true;
+  ctx.hooks = &hooks;
+  ctx.sync = sync.get();
+  ctx.options = &opts;
+  VideoInfo film;
+  film.width = 1920;
+  film.height = 1080;
+  film.frame_rate = AVRational{24000, 1001};
+  std::unique_ptr<Display> display = create_display();
+  CHECK_EQ(display->open(ctx), kOk);
+  CHECK(!display->keep_mode());  // nothing was changed yet
+  CHECK_EQ(display->set_mode_for_video(film), kOk);
+  CHECK(display->keep_mode());
+  display->reuse(ctx);
+  CHECK_EQ(display->set_mode_for_video(film), kOk);
+  std::vector<std::string> e = events(read_records(from, "kept_1"));
+  CHECK_EQ(count(e, "modeset 2160p24hz frac 1"), 1);
+  CHECK_EQ(count(e, "modeset 2160p60hz frac 0"), 0);
+  CHECK(display->keep_mode());
+  display->reuse(ctx);
+  film.hdr = HdrType::Hdr10;
+  CHECK_EQ(display->set_mode_for_video(film), kOk);
+  CHECK(!display->keep_mode());
+  display->restore();
+  display->close();
+  close(drm_fd);
+  e = events(read_records(from, "kept_2"));
+  CHECK_EQ(count(e, "modeset 2160p24hz frac 1"), 2);  // again for the HDR signalling
+  CHECK_EQ(count(e, "modeset 2160p60hz frac 0"), 1);
+}
+
 TEST(qbuf_in_dequeue_order)
 {
   Title t{"qbuf", "hevc_main10_hdr10.mkv", Dv::None};

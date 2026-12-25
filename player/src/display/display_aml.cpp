@@ -294,6 +294,28 @@ class AmlDisplay final : public Display {
     return rc;
   }
 
+  bool keep_mode() override
+  {
+    std::lock_guard<std::mutex> l(m_);
+    if (!drm_ || !changed_mode_ || signalled_hdr_ || primary_off_)
+      return false;
+    ctx_.sync = nullptr;  // closed before the next title opens
+    have_source_ = false;
+    have_video_ = false;
+    video_mode_done_ = false;
+    rect_set_ = false;
+    last_axis_.clear();
+    MAML_LOGI(TAG, "kept: mode %s frac %d", cur_mode_.c_str(), cur_frac_);
+    return true;
+  }
+
+  void reuse(const ModuleContext &ctx) override
+  {
+    std::lock_guard<std::mutex> l(m_);
+    ctx_ = ctx;
+    publish_locked();
+  }
+
   DisplayInfo info() override
   {
     std::lock_guard<std::mutex> l(m_);

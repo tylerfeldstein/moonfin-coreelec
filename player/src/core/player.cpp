@@ -28,6 +28,7 @@ static constexpr int64_t kUnderrunUs = 200000;
 static constexpr int64_t kPositionPeriodUs = 250000;
 static constexpr int64_t kOutputPeriodUs = 500000;
 static constexpr int64_t kDisplayPollUs = 250000;
+static constexpr int64_t kKeepDisplayUs = 1500000;  // how long the mode stays for a next title; the app needs about 0.4 s
 static constexpr int64_t kNewSourceLateUs = 1000000;  // see follow_format
 static constexpr int64_t kDisplayBackUs = 10000000;  // how long a returning display may take to list its modes
 
@@ -51,6 +52,7 @@ Player::~Player()
   cmd_cv_.notify_all();
   if (control_.joinable())
     control_.join();
+  release_kept_display();
   events_.shutdown();
 }
 
@@ -212,11 +214,19 @@ void Player::do_open(const OpenRequest &req)
   sync_->set_paused(true);
   sync_->set_speed(1.0);
   sync_->set_audio_delay_us(audio_delay_us_);
-  display_ = create_display();
+  bool reused = kept_display_ && video_index_ >= 0 && kept_drm_fd_ == drm_fd_;
+  if (reused)
+    display_ = std::move(kept_display_);
+  else
+    release_kept_display();
+  if (!display_)
+    display_ = create_display();
   display_lost_ = false;
   display_lost_polls_ = 0;
   display_back_at_ = display_ready_at_ = 0;
-  if (display_->open(module_context()) != kOk)
+  if (reused)
+    display_->reuse(module_context());
+  else if (display_->open(module_context()) != kOk)
     MAML_LOGW(TAG, "display open failed; continuing");
 
   if (video_index_ >= 0) {
@@ -425,8 +435,9 @@ void Player::load_external_subtitles(const std::string &http_headers)
 }
 
 // Stops the threads and closes every module, putting back what they
-// changed. No event.
-void Player::teardown()
+// changed. No event. played_out: the title ended by itself, so another one may
+// follow at once; the display then keeps its mode for a moment (tick).
+void Player::teardown(bool played_out)
 {
   stop_threads();
   {
@@ -436,7 +447,11 @@ void Player::teardown()
       video_.reset();
     }
   }
-  if (display_) {
+  if (display_ && played_out && display_->keep_mode()) {
+    kept_display_ = std::move(display_);
+    kept_drm_fd_ = drm_fd_;
+    kept_until_ = mono_us() + kKeepDisplayUs;
+  } else if (display_) {
     display_->restore();
     display_->close();
     display_.reset();
@@ -452,12 +467,21 @@ void Player::teardown()
   video_index_ = audio_index_ = sub_index_ = -1;
 }
 
+void Player::release_kept_display()
+{
+  if (!kept_display_)
+    return;
+  kept_display_->restore();
+  kept_display_->close();
+  kept_display_.reset();
+}
+
 void Player::do_stop()
 {
   State s = sm_.state();
   if (s == State::Idle)
     return;
-  teardown();
+  teardown(s == State::Ended);
   if (s != State::Ended)
     enter_state(State::Ended, "stopped");
   else
@@ -769,6 +793,8 @@ void Player::tick()
 {
   State s = sm_.state();
   int64_t now = mono_us();
+  if (kept_display_ && now >= kept_until_)
+    release_kept_display();
   check_display(now);
   s = sm_.state();
   if (s == State::Buffering && preroll_done()) {

@@ -56,6 +56,14 @@ class Display {
   // module closed. Safe to call when nothing was changed.
   virtual int restore() = 0;
 
+  // In place of restore() when a title has played to its end: the output stays
+  // in the title's mode, so that another title with the same rate (trailers
+  // before a film) starts without a mode set and without the settle. Then
+  // comes either reuse(), with the next title's context, or restore(). False
+  // when nothing was changed or HDR is signalled: restore() at once.
+  virtual bool keep_mode() { return false; }
+  virtual void reuse(const ModuleContext &) {}
+
   // False while HDMI hot plug reads low: the TV left the input, the receiver
   // switched away, or the cable is out. The kernel then turns the output off
   // and ends the Dolby Vision signalling by itself. True without DRM.

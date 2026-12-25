@@ -27,7 +27,7 @@ flowchart LR
 
 HDR10+ is only sent to a TV that says it takes it.
 
-When a film starts, the TV switches to the film's frame rate, such as 23.976 Hz, and back to 60 Hz when it ends. The picture is black for a moment each time. This is normal, and it is what keeps the motion even.
+When a film starts, the TV switches to the film's frame rate, such as 23.976 Hz, and back to 60 Hz when it ends. The picture is black for a moment each time. This is normal, and it is what keeps the motion even. Between two titles in SDR that play one after the other at the same rate, such as trailers before a film, the TV stays in its mode and the next one starts at once.
 
 ## Sound
 

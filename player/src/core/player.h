@@ -128,7 +128,8 @@ class Player final : public PlayerHooks {
   void do_set_audio(int index);
   void do_set_subtitle(int index);
   void reposition_parked(int64_t position_ms);
-  void teardown();
+  void teardown(bool played_out = false);
+  void release_kept_display();
   void tick();
   void check_display(int64_t now);
   void enter_state(State s, const char *reason = nullptr);
@@ -223,6 +224,10 @@ class Player final : public PlayerHooks {
   // ---- modules (pointers change only on the control thread, under the lock)
   std::unique_ptr<AvSync> sync_;
   std::unique_ptr<Display> display_;
+  // The last title's, still in its mode, until the next one opens or the time is up
+  std::unique_ptr<Display> kept_display_;
+  int kept_drm_fd_ = -1;
+  int64_t kept_until_ = 0;
   PriorityMutex video_m_, audio_m_;
   std::mutex sub_m_;
   // What the modules are open for; null: the format of the title's header.
