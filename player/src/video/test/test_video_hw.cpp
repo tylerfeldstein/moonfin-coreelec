@@ -1095,6 +1095,19 @@ TEST(mode_kept_for_the_next_title)
   std::vector<std::string> e = events(read_records(from, "kept_1"));
   CHECK_EQ(count(e, "modeset 2160p24hz frac 1"), 1);
   CHECK_EQ(count(e, "modeset 2160p60hz frac 0"), 0);
+  // 24 instead of 23.976, and a rate that is only an average, stay in it too.
+  film.frame_rate = AVRational{24, 1};
+  CHECK_EQ(display->set_mode_for_video(film), kOk);
+  film.frame_rate = AVRational{63540000, 2538317};
+  film.uneven_rate = true;
+  CHECK_EQ(display->set_mode_for_video(film), kOk);
+  e = events(read_records(from, "kept_uneven"));
+  CHECK_EQ(static_cast<int>(std::count_if(e.begin(), e.end(), [](const std::string &x) { return x.rfind("modeset ", 0) == 0; })), 1);
+  film.frame_rate = AVRational{50, 1};  // too far off: a mode of its own
+  CHECK_EQ(display->set_mode_for_video(film), kOk);
+  CHECK_EQ(count(events(read_records(from, "kept_far")), "modeset 2160p50hz frac 0"), 1);
+  film.frame_rate = AVRational{24000, 1001};
+  film.uneven_rate = false;
   CHECK(display->keep_mode());
   display->reuse(ctx);
   film.hdr = HdrType::Hdr10;

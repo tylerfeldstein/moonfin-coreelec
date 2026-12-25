@@ -512,7 +512,14 @@ VideoInfo Demuxer::video_info() const
   const AVStream *st = stream(video_index_);
   if (!st)
     return VideoInfo();
-  return describe_video(video_index_, st->codecpar, st->avg_frame_rate.num ? st->avg_frame_rate : st->r_frame_rate);
+  VideoInfo v = describe_video(video_index_, st->codecpar, st->avg_frame_rate.num ? st->avg_frame_rate : st->r_frame_rate);
+  // The finest step between two frames is a whole number of times smaller
+  // than the average one, or the frames do not come evenly.
+  if (st->avg_frame_rate.num > 0 && st->r_frame_rate.num > 0) {
+    double n = av_q2d(st->r_frame_rate) / av_q2d(st->avg_frame_rate);
+    v.uneven_rate = std::fabs(n - std::round(n)) > 0.02 * n;
+  }
+  return v;
 }
 
 VideoInfo Demuxer::describe_video(int index, const AVCodecParameters *cp, AVRational rate) const

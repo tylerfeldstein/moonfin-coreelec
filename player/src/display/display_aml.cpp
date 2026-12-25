@@ -19,6 +19,7 @@
 // Environment: MAML_HDMI_SETTLE_MS (default 3000, a test player's --settle 3.0)
 // is the time the TV gets after a mode set before the video is shown.
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <mutex>
 #include <string>
@@ -150,7 +151,15 @@ class AmlDisplay final : public Display {
         return kOk;
       }
       ModeChoice c;
-      if (match) {
+      double now = mode_refresh_hz(cur_mode_, cur_frac_);
+      if (match && reused_ && !hdr && std::fabs(fps / now - 1) < (v.uneven_rate ? 0.1 : 0.002)) {
+        // Follows another title. No mode fits an uneven rate better, and 24
+        // in 23.976 repeats a picture every 40 s: not worth a black screen.
+        c.name = cur_mode_;
+        c.frac = cur_frac_;
+        c.refresh_hz = now;
+        c.reason = "the last title's mode will do";
+      } else if (match) {
         c = choose_mode(fps, dv, cur_mode_, cur_frac_, menu_mode(), drm_->modes());
       } else {
         c.name = cur_mode_;
@@ -313,6 +322,7 @@ class AmlDisplay final : public Display {
   {
     std::lock_guard<std::mutex> l(m_);
     ctx_ = ctx;
+    reused_ = true;
     publish_locked();
   }
 
@@ -417,6 +427,7 @@ class AmlDisplay final : public Display {
   int found_frac_ = 0, cur_frac_ = 0;
   int ref_w_ = 3840, ref_h_ = 2160;
   bool changed_mode_ = false;
+  bool reused_ = false;  // took over the mode of the title before
   bool signalled_hdr_ = false;
   VideoInfo video_;  // what the mode was last set for (reapply_mode)
   bool have_video_ = false;

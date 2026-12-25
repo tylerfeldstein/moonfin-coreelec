@@ -88,6 +88,7 @@ struct VideoInfo {
   int width = 0, height = 0;
   int bit_depth = 8;
   AVRational frame_rate{0, 1};
+  bool uneven_rate = false;  // frame_rate is only an average
   DvConfig dv;
   bool fel = false;                    // decision in effect
   std::string fel_source = "config";  // "config" or "rpu"
