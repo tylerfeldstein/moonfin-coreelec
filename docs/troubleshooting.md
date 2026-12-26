@@ -11,6 +11,7 @@
 | A channel freezes or ends | [A live channel stops](#a-live-channel-stops) |
 | Picture without sound | [No sound](#no-sound) |
 | Buttons do nothing | [The remote](#the-remote) |
+| The box turns itself on again | [The box does not stay asleep](#the-box-does-not-stay-asleep) |
 
 Moonfin writes what it does to the box's log. This follows it from your computer, and <kbd>Ctrl</kbd>+<kbd>C</kbd> stops it:
 
@@ -118,6 +119,21 @@ If you have sound with some films but not with others right after you changed a 
 
 - **It works, but stops after the box slept for hours:** see [the kernel fixes](kernel.md). Until then, unplugging the box brings it back.
 - **The volume or power button does nothing on the TV:** HDMI-CEC is off in the TV or receiver, or the box has a wrong address. See [Remote, TV and receiver](remote-and-tv.md).
+
+## The box does not stay asleep
+
+Wake it, or let it wake by itself, and ask what woke it:
+
+```bash
+ssh root@192.168.1.50 head -1 /sys/class/meson_pm/suspend_reason
+```
+
+| Answer | What woke the box | What to do |
+|---|---|---|
+| `2` | Infrared | Another remote may use the same code |
+| `3` | A timer | Something on the box asked for it |
+| `4` | Bluetooth | With the Bluetooth remote and older [kernel fixes](kernel.md), this was the remote's battery level. Update them |
+| `8` | HDMI-CEC | The TV or receiver. Look at its HDMI-CEC settings |
 
 ## Reporting a problem
 

@@ -24,9 +24,43 @@ I found a few faults in CoreELEC's kernel and drivers while testing, and sent th
 
 The Bluetooth fixes work together. CoreELEC never sets up the Bluetooth chip to wake the box; with the fixes it does. Before a sleep the box disconnects the remote, and the chip keeps listening for it at low power. A button press then wakes the box. I tested this with the remote of an AM9 Pro, whose power firmware listens to the Bluetooth chip. On another box the firmware may not.
 
-The remote of the AM9 Pro often connects again within half a second, while the box is still going to sleep. Its connection then stayed open, and anything the remote sent over it woke the box. It sends its battery level by itself, even when nobody asked for it, and so the box turned itself and the TV on again after 5 to 25 seconds. Before it sleeps, the box now waits a second and a half to see whether the remote comes back, and disconnects it again until it stays away. In a test that took two rounds.
-
 I tried leaving the remote connected instead. The chip then reports on the encrypted connection about every 30 seconds, and the first report woke the box. I think those reports are also why Bluetooth sometimes stopped working after a night of sleep, because nobody reads them while the box is asleep. That took several hours to show up, so I can't be sure yet that it is gone.
+
+</details>
+
+<details>
+<summary><b>Why the box turned itself on again</b></summary>
+
+On the evening of 25 December 2026 I turned the box off twice, and both times the box and the TV came back on. The third time it stayed off until the morning. The recording of the Bluetooth traffic showed why:
+
+```mermaid
+sequenceDiagram
+    participant R as Remote
+    participant B as Box
+    B->>R: Disconnect, going to sleep
+    R->>B: Connects again within 0.6 seconds
+    Note over B: asleep, connection still open
+    R->>B: Battery level
+    Note over B: awake, turns the TV on
+```
+
+Anything that arrives over an open connection wakes the box, and it can't tell a battery level from a button until it is awake. The battery level arrived 5 seconds into the first sleep and 25 seconds into the second.
+
+| What I looked at | Why it is not the fix |
+|---|---|
+| Turning the battery reports off | This remote sends them anyway. It reports every subscription as off, also the one for the buttons, and the buttons work |
+| Keeping the remote connected during the sleep | The chip reports on the connection about every 30 seconds, which wakes the box too |
+| Going back to sleep after such a wake | The box would still wake for nothing, and a real button press could be missed |
+
+So the kernel now waits a second and a half before the sleep, to see whether the remote comes back. If it does, it is disconnected again, until it stays away or five rounds are over. The remote stays paired, and a button press still reaches the box, because the chip keeps listening for it.
+
+In a test the remote came back twice and then stayed away, and the box slept until the timer woke it. A whole night, and waking the box with a button, still have to be checked with this fix.
+
+You can see it at work after a sleep:
+
+```bash
+ssh root@192.168.1.50 'dmesg | grep "came back before the sleep"'
+```
 
 </details>
 
