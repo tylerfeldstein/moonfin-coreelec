@@ -72,8 +72,14 @@ box 'systemctl is-active --quiet moonfin.service' || die "Moonfin did not start;
 echo "Moonfin $(sed -n 's/^moonfin  *//p' "$R/BUILD-INFO") is running (release $id)."
 if box 'systemctl is-active --quiet moonfin-web.socket'; then
   echo "The settings page is http://${BOX#*@}"
-  box '[ -s /storage/moonfin/web-password ] || [ "$(sed -n "s/^root:\([^:]*\):.*/\1/p" /etc/shadow | wc -c)" -gt 13 ]' ||
-    echo "It has no password yet, so nobody can sign in. Choose one with: ./moonfin password"
+  case "$(box 'root() { sed -n "s/^root:\([^:]*\):.*/\1/p" "$1"; }
+      now=$(root /etc/shadow)
+      if [ "$now" = "$(root /usr/cache/shadow)" ]; then echo shipped
+      elif [ ${#now} -lt 13 ] && [ ! -s /storage/moonfin/web-password ]; then echo none; fi')" in
+    shipped) echo "The box still has the password that CoreELEC ships, and everybody knows that one."
+             echo "Please change it on the page, under Services, SSH Password." ;;
+    none) echo "It has no password yet, so nobody can sign in. Choose one with: ./moonfin password" ;;
+  esac
 else
   echo "The settings page did not start: something else on the box uses port 80."
 fi

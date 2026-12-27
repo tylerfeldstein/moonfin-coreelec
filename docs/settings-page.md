@@ -45,6 +45,9 @@ You stay signed in on that device for 30 days.
 
 The page takes the box's own password, the one you also use for SSH. You can change it on the page, under **Services**, **SSH Password**.
 
+> [!IMPORTANT]
+> If you never chose one, it is `coreelec`, as on every new box. Change it before you do anything else. `./moonfin install` reminds you as long as it is unchanged.
+
 If you turned the SSH password off, or want one for the page alone, choose it from your computer. This asks for the new password and shows nothing while you type:
 
 ```bash
