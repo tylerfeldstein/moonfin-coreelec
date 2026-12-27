@@ -80,6 +80,8 @@ On the morning of 27 December 2026 I turned the TV on with its own remote. The b
 | It then told the TV to turn on and show it | Moonfin did that after every wake, no matter what woke the box | [cec_plugin.c](../shell/plugin/cec_plugin.c). It now asks the kernel what woke the box |
 | It took the TV back from live TV | libcec has a mode of its own for each TV maker. For an LG TV it poses as an LG product, and since version 8.1 it ignores what the TV shows for 30 seconds after it was turned on, and announces the box again. Others [have reported it too](https://github.com/Pulse-Eight/libcec/issues/755) | libcec: [it speaks plain HDMI-CEC to every TV now](../shell/libcec/patches/0001-speak-plain-hdmi-cec.patch) |
 
+The tests for that turned up a fourth fault. Once, the TV was turned off and the box stayed on. All HDMI-CEC devices share one line, and the kernel's driver sometimes began to send while the TV was still sending. The box could then miss the TV's message: with both of them sending all the time, it missed 3 of 60. The driver now waits until the line is free, as the specification asks (CEC 9): [common_drivers-0006](../kernel/patches/common_drivers-0006-wait-for-the-cec-line.patch).
+
 What the box does now, message by message. The last column is the section of the HDMI-CEC specification, which is Supplement 1 of the HDMI specification 1.3:
 
 | Message | The box | Section |
@@ -90,6 +92,7 @@ What the box does now, message by message. The last column is the section of the
 | A receiver sends Routing Change or Routing Information | Doesn't answer, and sleeps on. The TV sends Set Stream Path if it wants the box. If the route leads away from the box, it knows that it isn't shown any more | CEC 13.2 |
 | The TV or another player sends Active Source | Doesn't answer, and knows that it isn't shown any more | CEC 13.2 |
 | Anybody asks for its power status, address or maker | Tells the truth, also while it sleeps | CEC 13.5, 13.8 and 13.13 |
+| It wants to send something itself | Waits until no other device is sending | CEC 9 |
 | Private commands of a TV maker | Never sends any. They are only for devices of the same maker | CEC 13.8 |
 
 > [!NOTE]
