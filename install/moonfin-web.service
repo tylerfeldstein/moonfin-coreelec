@@ -1,0 +1,13 @@
+[Unit]
+Description=Settings page for CoreELEC and Moonfin
+Requires=moonfin-web.socket
+After=moonfin-web.socket moonfin.service network-online.target
+
+[Service]
+# Ends by itself ten minutes after the last page was closed. The socket starts it again.
+ExecStart=/usr/bin/python3 /storage/moonfin/current/web/server.py
+Nice=10
+
+[Install]
+# Once with the box as well: web/server.py says why.
+WantedBy=kodi.target

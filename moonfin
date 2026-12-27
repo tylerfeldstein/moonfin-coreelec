@@ -6,6 +6,7 @@
 #   ./moonfin build UPDATE.tar  the same from a CoreELEC update file, without a box
 #   ./moonfin install           put it on the box and start it in place of Kodi
 #   ./moonfin remove            take it off again; Kodi comes back
+#   ./moonfin password          choose a password for the settings page alone
 #   ./moonfin log               follow Moonfin's log on the box
 #   ./moonfin test              the tests that run on this computer
 #
@@ -79,13 +80,21 @@ run_tests() {
   "$ROOT/player/test/run.sh"
 }
 
-usage() { sed -n '4,14p' "$ROOT/moonfin" | sed 's/^# \{0,1\}//'; exit "$1"; }
+password() {
+  local new
+  read -rsp "New password for the settings page, 8 letters or more: " new; echo
+  [ "${#new}" -ge 8 ] || die "that is too short; nothing was changed"
+  printf '%s\n' "$new" | box 'umask 077 && cat > /storage/moonfin/web-password' && echo "Saved."
+}
+
+usage() { sed -n '4,15p' "$ROOT/moonfin" | sed 's/^# \{0,1\}//'; exit "$1"; }
 
 case "${1:-}" in
   check) check ;;
   build) shift; build "$@" ;;
   install) "$ROOT/install/install.sh" ;;
   remove) "$ROOT/install/install.sh" --remove ;;
+  password) password ;;
   log) box 'journalctl -u moonfin -n 100 -f' ;;
   test) run_tests ;;
   kernel)

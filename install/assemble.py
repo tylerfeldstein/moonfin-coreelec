@@ -14,7 +14,8 @@ LOCK = (ROOT / 'versions.lock').read_text()
 FROM_REPO = {
     'input': ('shell/input', ('moonfin-input.sh', '99-moonfin-meson-ir.rules')),
     'bin': ('install', ('moonfin-run', 'moonfin-hdmi-watch')),
-    'units': ('install', ('moonfin.service', '10-moonfin-power-key.conf')),
+    'units': ('install', ('moonfin.service', 'moonfin-web.socket', 'moonfin-web.service', '10-moonfin-power-key.conf')),
+    'web': ('web', ('server.py', 'kodi.py', 'moonfin.py', 'index.html')),
 }
 PROGRAMS = ('app/flutter-pi', 'input/moonfin-input.sh', 'bin/moonfin-run', 'bin/moonfin-hdmi-watch')
 

@@ -1,8 +1,8 @@
-# Settings
+# Settings by command
 
-[Back to the start](../README.md) · See also: [Remote, TV and receiver](remote-and-tv.md), [Picture and sound](picture-and-sound.md)
+[Back to the start](../README.md) · See also: [The settings page](settings-page.md), [Remote, TV and receiver](remote-and-tv.md), [Picture and sound](picture-and-sound.md)
 
-What you see and hear is set in Moonfin itself, on the screen. This page lists the few things that are outside it.
+What you see and hear is set in Moonfin itself, on the screen. The rest is easiest on [the settings page](settings-page.md), from your phone. This page is for those who prefer commands, and for the few settings the page doesn't have.
 
 ## Change a setting
 
@@ -90,19 +90,22 @@ Everything is on the part of CoreELEC that updates leave alone.
 │   ├── current              the installed version (a link into releases)
 │   ├── releases             that version and the one before it
 │   ├── data                 Moonfin's settings, its cache, and your sign-in
-│   ├── moonfin.env          your settings from this page
+│   ├── moonfin.env          the settings on this page
+│   ├── web-password         the settings page's own password, if you chose one
 │   └── keymap.conf          your own key map, if you made one
 ├── moonfin-kernel           the kernel fixes, if you installed them
 └── .config
     ├── dovi.ko              the Dolby Vision module, if you have one
     ├── system.d
     │   ├── moonfin.service  starts Moonfin with the box
+    │   ├── moonfin-web.socket    the address of the settings page
+    │   ├── moonfin-web.service   starts it when somebody opens it
     │   └── kodi.service     a link to nothing, which keeps Kodi from starting
     └── logind.conf.d
         └── 10-moonfin-power-key.conf   leaves the power button to Moonfin
 ```
 
 > [!WARNING]
-> `data` holds your sign-in. Don't post it or put it in an issue.
+> `data` holds your sign-in, and `web-password` is a password. Don't post them or put them in an issue.
 
 The commands of `./moonfin` are in the [README](../README.md#every-command).

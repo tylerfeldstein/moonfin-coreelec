@@ -75,7 +75,7 @@ It is quicker than the first build, because Flutter and most of the downloads ar
 ./moonfin kernel remove
 ```
 
-**4.** Copy the file to the box and restart it. CoreELEC installs the update while it starts:
+**4.** Copy the file to the box and restart it. CoreELEC installs the update while it starts. If you want a way back to your settings, [make a backup](settings-page.md#make-a-backup) first.
 
 ```bash
 scp CoreELEC-Amlogic-no.aarch64-22.0-Piers_rc2.tar root@192.168.1.50:/storage/.update/
@@ -107,6 +107,12 @@ ssh root@192.168.1.50 reboot
 
 > [!TIP]
 > You can't mix the versions up. `./moonfin install` compares them and refuses a build that was made for another CoreELEC.
+
+### From the settings page
+
+**Updates** on the [settings page](settings-page.md) can download a version and install it too. Choose a channel, then one under **Available Versions**. Build Moonfin for exactly that version first, as in steps 1 to 3, or the TV stays black until you have.
+
+<img src="images/settings-updates.png" alt="The section Updates with the channel and the button Available Versions.">
 
 ## Nightlies
 

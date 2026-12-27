@@ -11,6 +11,7 @@
 | A channel freezes or ends | [A live channel stops](#a-live-channel-stops) |
 | Picture without sound | [No sound](#no-sound) |
 | Buttons do nothing | [The remote](#the-remote) |
+| The settings page doesn't open | [When it doesn't work](settings-page.md#when-it-doesnt-work) |
 | The box turns itself on again | [The box does not stay asleep](#the-box-does-not-stay-asleep) |
 
 Moonfin writes what it does to the box's log. This follows it from your computer, and <kbd>Ctrl</kbd>+<kbd>C</kbd> stops it:
@@ -105,17 +106,7 @@ If you have sound with some films but not with others right after you changed a 
 
 ## The remote
 
-- **Nothing happens over Bluetooth:** pair the remote in Kodi. This brings Kodi back:
-
-  ```bash
-  ./moonfin remove
-  ```
-
-  And this returns to Moonfin when the remote works there:
-
-  ```bash
-  ./moonfin install
-  ```
+- **Nothing happens over Bluetooth:** pair the remote on [the settings page](settings-page.md#pair-a-remote-or-headphones). If it is in the list already, choose **Delete** first and pair it again.
 
 - **It works, but stops after the box slept for hours:** see [the kernel fixes](kernel.md). Until then, unplugging the box brings it back.
 - **The volume or power button does nothing on the TV:** HDMI-CEC is off in the TV or receiver, or the box has a wrong address. See [Remote, TV and receiver](remote-and-tv.md).

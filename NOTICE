@@ -24,6 +24,9 @@ shell/libcec      Changes to libcec, https://github.com/Pulse-Eight/libcec
 player            GPL-2.0-or-later. Some files were adapted from Kodi (Team Kodi) and
                   from CoreELEC's version of it; each says so at the top.
 
+web               GPL-2.0-or-later. It runs CoreELEC's service.coreelec.settings, which is
+                  already on the box, https://github.com/CoreELEC/service.coreelec.settings
+
 kernel/patches    Changes to CoreELEC's Linux kernel, common_drivers and media_modules-aml
                   GPL-2.0, as the code they change.
                   common_drivers-0003 is by scm2ejm.

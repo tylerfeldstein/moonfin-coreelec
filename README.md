@@ -12,7 +12,7 @@
 [![Moonfin 3.2.0](https://img.shields.io/badge/Moonfin-3.2.0-7b5ea7)](https://github.com/Moonfin-Client/Moonfin-Core)
 [![CoreELEC 22](https://img.shields.io/badge/CoreELEC-22-1793d1)](https://coreelec.org)
 
-[Install](#install) · [Guides](#guides) · [Commands](#every-command) · [Troubleshooting](docs/troubleshooting.md) · [Credits](#credits) · [Donate](#donate)
+[Install](#install) · [Settings page](#6-open-the-settings-page) · [Guides](#guides) · [Commands](#every-command) · [Troubleshooting](docs/troubleshooting.md) · [Credits](#credits) · [Donate](#donate)
 
 </div>
 
@@ -35,8 +35,16 @@
 | **Motion** | The TV changes to the film's own frame rate and back |
 | **Remote** | The box's remote over Bluetooth and infrared, or the TV's remote through HDMI-CEC |
 | **Power** | One button for the box, the TV and the receiver, to sleep and to wake |
+| **Settings page** | CoreELEC's settings and Moonfin's, [on your phone or computer](docs/settings-page.md): Wi-Fi, Bluetooth, backups, services |
 | **Live TV** | Channels and guide from your server. The player keeps going when an IPTV server changes the source |
 | **The way back** | One command brings Kodi back as you left it |
+
+<div align="center">
+  <img src="docs/images/settings-phone.png" width="860" alt="The settings page on a phone: the menu, the settings of Moonfin, the networks, and the Bluetooth devices.">
+  <br><sub>The settings page, on a phone. The names are examples.</sub>
+</div>
+
+It works in any home network. The box, a TV and your media server are all it needs; there is no extra server to run and no account to make.
 
 ## What you need
 
@@ -94,6 +102,13 @@ Moonfin has to be built against the exact libraries of your CoreELEC version, an
 </picture>
 
 Commands are for a terminal on **your computer** unless it says otherwise. Replace `192.168.1.50` with the address of your box everywhere.
+
+You don't need to know Linux. Copy each command, press Enter, and compare what you see with what is shown here. Before step 4 nothing on the box changes, and [one command](#going-back-to-kodi) undoes step 4.
+
+<div align="center">
+  <img src="docs/images/install.gif" width="760" alt="A terminal running the three commands: check shows the box, build ends with the finished release, and install ends with the address of the settings page.">
+  <br><sub>The three commands that do the work. The five minutes of building are cut out.</sub>
+</div>
 
 ### 1. Prepare the box
 
@@ -176,7 +191,7 @@ If a line says that something is missing, sort that out first. [Troubleshooting]
 It copies the libraries of your CoreELEC version from the box, downloads the sources of Moonfin, Flutter and flutter-pi from their own projects, adds the changes in this repository, and compiles everything in a Docker container. The first build took about 5 minutes on my Mac (Apple M3 Max), downloads included. The last line says that it worked:
 
 ```text
-Moonfin 3.2.0 for CoreELEC 8ab33422 is in build/release (445 files)
+Moonfin 3.2.0 for CoreELEC 8ab33422 is in build/release (452 files)
 ```
 
 Everything goes into the folder `build/` and a container named `moonfin-build`. The box is only read from.
@@ -188,8 +203,9 @@ Everything goes into the folder `build/` and a container named `moonfin-build`. 
 ```
 
 ```text
-copying 172M to the box
-Moonfin 3.2.0 is running (release d2ca9e761560).
+copying 173M to the box
+Moonfin 3.2.0 is running (release b6587bc38387).
+The settings page is http://192.168.1.50
 ```
 
 This stops Kodi and starts Moonfin, which also starts with the box from now on. After a few seconds the TV shows Moonfin's welcome screen.
@@ -206,6 +222,36 @@ HDR10, HDR10+ and HLG need nothing more. Two things may need another step:
 |---|---|
 | Dolby Vision instead of HDR10 | Add the module that CoreELEC needs for it: [Dolby Vision](docs/dolby-vision.md) |
 | Clean jumps in films with two Dolby Vision layers, and waking the box over Bluetooth | Install [the kernel fixes](docs/kernel.md). They are optional |
+
+### 6. Open the settings page
+
+Kodi is off now, and CoreELEC's settings were inside it. They are on a web page instead. Open the box's address on your phone or computer:
+
+```text
+http://192.168.1.50
+```
+
+The password is the one you chose for SSH in step 1.
+
+<div align="center">
+  <img src="docs/images/settings-phone.gif" width="280" alt="Signing in on a phone, changing a setting of Moonfin, and looking at the Bluetooth devices.">
+</div>
+
+[The settings page](docs/settings-page.md) explains every section, with steps for the usual things.
+
+## Living with it
+
+What people want to do most often, and where:
+
+| I want to | Do this |
+|---|---|
+| Change how the box and the TV turn each other on and off | Settings page, [Moonfin](docs/settings-page.md#change-what-happens-with-the-tv) |
+| Move the box to Wi-Fi | Settings page, [Connections](docs/settings-page.md#connect-to-wi-fi) |
+| Pair a new remote or headphones | Settings page, [Bluetooth](docs/settings-page.md#pair-a-remote-or-headphones) |
+| Make a backup before I change something | Settings page, [System](docs/settings-page.md#make-a-backup) |
+| Restart a box that acts up | Settings page, Moonfin, **Restart Moonfin** or **Restart the box** |
+| Get a newer Moonfin or CoreELEC | [Updating](docs/updating.md) |
+| Find out why something doesn't play | [Troubleshooting](docs/troubleshooting.md) |
 
 ## Going back to Kodi
 
@@ -238,6 +284,7 @@ ssh root@192.168.1.50 rm -r /storage/moonfin/data
 | `./moonfin build FILE.tar` | Builds for the version in a CoreELEC update file | no |
 | `./moonfin install` | Installs the last build and starts it | yes |
 | `./moonfin remove` | Removes Moonfin and starts Kodi | yes |
+| `./moonfin password` | Sets a password for the [settings page](docs/settings-page.md#the-password) alone | yes |
 | `./moonfin log` | Follows the log. <kbd>Ctrl</kbd>+<kbd>C</kbd> stops it | no |
 | `./moonfin test` | Runs the tests on your computer | no |
 | `./moonfin kernel build` | Builds the [kernel fixes](docs/kernel.md) | no |
@@ -249,9 +296,9 @@ ssh root@192.168.1.50 rm -r /storage/moonfin/data
 | Setting up | Using it | Behind it |
 |---|---|---|
 | [CoreELEC on the AM9 Pro](docs/coreelec-on-the-am9-pro.md)<br>From Android to CoreELEC | [Remote, TV and receiver](docs/remote-and-tv.md)<br>Buttons, sleep and wake, HDMI-CEC | [How it works](docs/how-it-works.md)<br>The parts, and which file does what |
-| [Dolby Vision](docs/dolby-vision.md)<br>With and without the module | [Picture and sound](docs/picture-and-sound.md)<br>What plays as it is | [Changing the code](docs/changing-the-code.md)<br>Tests, patches, a newer Moonfin |
-| [The kernel fixes](docs/kernel.md)<br>What they repair, how to undo them | [Settings](docs/settings.md)<br>Every variable, with commands | [Updating](docs/updating.md)<br>A new CoreELEC or a new version |
-| | [Troubleshooting](docs/troubleshooting.md)<br>Black screen, no sound, a build that stops | |
+| [Dolby Vision](docs/dolby-vision.md)<br>With and without the module | [The settings page](docs/settings-page.md)<br>Wi-Fi, Bluetooth, backups and more, from your phone | [Changing the code](docs/changing-the-code.md)<br>Tests, patches, a newer Moonfin |
+| [The kernel fixes](docs/kernel.md)<br>What they repair, how to undo them | [Picture and sound](docs/picture-and-sound.md)<br>What plays as it is | [Updating](docs/updating.md)<br>A new CoreELEC or a new version |
+| | [Settings by command](docs/settings.md)<br>Every variable, and where files are | [Troubleshooting](docs/troubleshooting.md)<br>Black screen, no sound, a build that stops |
 
 ## What is missing
 
@@ -268,7 +315,7 @@ Most of what you see and hear is the work of other people. This repository is th
 | Project | What it does here |
 |---|---|
 | [Moonfin](https://github.com/Moonfin-Client/Moonfin-Core) | The app itself: every screen and every button |
-| [CoreELEC](https://github.com/CoreELEC/CoreELEC) | The system on the box, with the kernel and the drivers for Amlogic chips |
+| [CoreELEC](https://github.com/CoreELEC/CoreELEC) | The system on the box, with the kernel and the drivers for Amlogic chips. The settings page runs [its settings program](https://github.com/CoreELEC/service.coreelec.settings) |
 | [flutter-pi](https://github.com/ardera/flutter-pi) and [flutter-ci](https://github.com/ardera/flutter-ci) | Run a Flutter app without a desktop, and build the engine for it |
 | [Kodi](https://github.com/xbmc/xbmc) | Parts of the player were adapted from its Amlogic player |
 | [FFmpeg](https://ffmpeg.org) | Reads the files, and decodes the sound that isn't passed on |
@@ -314,6 +361,6 @@ Better yet, hire me. My TV box has steady work; I'd like some too. I taught a TV
 
 ## License
 
-This repository is under the [GPL, version 3](LICENSE), as Moonfin is. The player in `player/` has parts that were adapted from Kodi, and `shell/` works with flutter-pi, which has the MIT license. [NOTICE](NOTICE) lists what comes from where.
+This repository is under the [GPL, version 3](LICENSE), as Moonfin is. The player in `player/` has parts that were adapted from Kodi, and `web/` works with CoreELEC's settings program. `shell/` works with flutter-pi, which has the MIT license. [NOTICE](NOTICE) lists what comes from where.
 
 Dolby Vision, Dolby Atmos and Dolby TrueHD are trademarks of Dolby Laboratories. This repository contains nothing made by Dolby.

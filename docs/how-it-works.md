@@ -28,6 +28,17 @@ Live television needs one more thing from it. An IPTV server can go over to anot
 
 **The start-up files** are in [install](../install). `moonfin.service` starts `moonfin-run`, which waits for the TV to offer its 4K mode and then starts flutter-pi. `moonfin-hdmi-watch` runs beside it and helps when the TV or receiver does not lock on to the signal.
 
+**The settings page** is in [web](../web). CoreELEC's settings are an add-on for Kodi. It is ordinary Python that asks Kodi only to draw a window and a few dialogs, so the page runs the add-on that is already on your box, unchanged:
+
+| File | What it does |
+|---|---|
+| `kodi.py` | Takes Kodi's place. The add-on thinks it opens a window; this keeps the window's contents and hands them to the browser |
+| `moonfin.py` | Adds the section Moonfin, in the form the add-on uses for its own |
+| `server.py` | The sign-in and the web server. It also leaves out what only makes sense in Kodi, such as updates by themselves |
+| `index.html` | The page. It loads nothing from the internet |
+
+`moonfin-web.socket` holds port 80, and systemd starts the program when somebody opens the page. It ends after ten minutes without one. It also runs once at each start of the box, because the add-on is what sets the processor speed and the disk timers, and without Kodi nobody else would start it.
+
 ## The build
 
 ```mermaid

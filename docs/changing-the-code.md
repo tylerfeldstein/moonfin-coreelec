@@ -20,6 +20,7 @@ This runs the tests of the plugins, the input script, the Dart packages and the 
 | How films are read, decoded, shown and heard | `player/` |
 | The remote, HDMI-CEC, the drawing | `shell/plugin/`, `shell/patches/`, `shell/keymap/` |
 | How Moonfin is started and installed | `install/` |
+| The settings page | `web/` |
 | The diagrams in this guide | `docs/images/draw.py` |
 
 Then build and install again. A build repeats every step, but the ones with no changes are short.

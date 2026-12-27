@@ -2,17 +2,19 @@
 # Put the built release on the box, or take Moonfin off again (./moonfin install, ./moonfin remove).
 #
 # Everything lives in /storage/moonfin: releases/<id> (this one and the one before), current (a link to the one in
-# use) and data (settings and the sign-in to Jellyfin). Outside it there are three files: moonfin.service, a mask
-# that keeps Kodi from starting, and a logind setting that leaves the remote's power key to Moonfin.
+# use) and data (settings and the sign-in to Jellyfin). Outside it there are five files: moonfin.service, the socket
+# and service of the settings page, a mask that keeps Kodi from starting, and a logind setting that leaves the
+# remote's power key to Moonfin.
 #
 # What runs on the box is quoted, with every path written out, so that no empty variable can reach an rm.
 set -euo pipefail
 . "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"
 
 if [ "${1:-}" = --remove ]; then
-  box 'systemctl stop moonfin.service
-    systemctl disable moonfin.service 2>/dev/null
+  box 'systemctl stop moonfin-web.socket moonfin-web.service moonfin.service
+    systemctl disable moonfin-web.socket moonfin-web.service moonfin.service 2>/dev/null
     rm -f /storage/.config/system.d/moonfin.service
+    rm -f /storage/.config/system.d/moonfin-web.socket /storage/.config/system.d/moonfin-web.service
     rm -f /storage/.config/system.d/kodi.service
     rm -f /storage/.config/logind.conf.d/10-moonfin-power-key.conf
     rm -rf /storage/moonfin/releases
@@ -49,18 +51,29 @@ box "id=$id"' && set -e
   mv -T /storage/moonfin/current.new /storage/moonfin/current
   mkdir -p /storage/.config/system.d /storage/.config/logind.conf.d
   cp /storage/moonfin/current/units/moonfin.service /storage/.config/system.d/
+  cp /storage/moonfin/current/units/moonfin-web.socket /storage/.config/system.d/
+  cp /storage/moonfin/current/units/moonfin-web.service /storage/.config/system.d/
   cp /storage/moonfin/current/units/10-moonfin-power-key.conf /storage/.config/logind.conf.d/
   ln -sfn /dev/null /storage/.config/system.d/kodi.service
   systemctl daemon-reload
   systemctl kill -s HUP systemd-logind
-  systemctl enable moonfin.service 2>/dev/null
+  systemctl enable moonfin.service moonfin-web.socket moonfin-web.service 2>/dev/null
   # keep this release and the one before it
   ls -t /storage/moonfin/releases | tail -n +3 | while read -r old; do
     case "$old" in ????????????) rm -rf "/storage/moonfin/releases/$old" ;; esac
   done
   sync
   systemctl stop kodi.service 2>/dev/null || true
-  systemctl restart moonfin.service'
+  systemctl restart moonfin.service
+  systemctl stop moonfin-web.service
+  systemctl restart moonfin-web.socket || true'
 sleep 8
 box 'systemctl is-active --quiet moonfin.service' || die "Moonfin did not start; see ./moonfin log"
 echo "Moonfin $(sed -n 's/^moonfin  *//p' "$R/BUILD-INFO") is running (release $id)."
+if box 'systemctl is-active --quiet moonfin-web.socket'; then
+  echo "The settings page is http://${BOX#*@}"
+  box '[ -s /storage/moonfin/web-password ] || [ "$(sed -n "s/^root:\([^:]*\):.*/\1/p" /etc/shadow | wc -c)" -gt 13 ]' ||
+    echo "It has no password yet, so nobody can sign in. Choose one with: ./moonfin password"
+else
+  echo "The settings page did not start: something else on the box uses port 80."
+fi
