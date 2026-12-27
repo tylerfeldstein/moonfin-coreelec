@@ -18,6 +18,9 @@ I found a few faults in CoreELEC's kernel and drivers while testing, and sent th
 | The box can crash when the TV or receiver goes off and on | [common_drivers-0003](../kernel/patches/common_drivers-0003-lock-before-the-display-reset.patch), by scm2ejm | [common_drivers, pull request 72](https://github.com/CoreELEC/common_drivers/pull/72), merged on 24 December 2026 |
 | A Bluetooth remote can't wake the box, and after a long sleep it may not come back until the box is unplugged | [bluez-0001](../kernel/patches/bluez-0001-let-a-broadcom-chip-wake-the-host.patch), [linux-0001](../kernel/patches/linux-0001-bluetooth-finish-the-disconnect-before-a-sleep.patch), [common_drivers-0004](../kernel/patches/common_drivers-0004-no-power-key-after-a-bluetooth-wake.patch), and one kernel option turned off | [CoreELEC, pull request 448](https://github.com/CoreELEC/CoreELEC/pull/448), and [common_drivers, pull request 75](https://github.com/CoreELEC/common_drivers/pull/75) |
 | The box turns itself on again seconds after you turned it off with a Bluetooth remote | [linux-0002](../kernel/patches/linux-0002-bluetooth-disconnect-a-device-that-comes-back.patch) | [CoreELEC, pull request 448](https://github.com/CoreELEC/CoreELEC/pull/448) |
+| The box wakes up when a receiver is turned on or changes its input, or when the TV goes back to live TV | [common_drivers-0005](../kernel/patches/common_drivers-0005-wake-only-when-the-tv-selects-the-box.patch) and [linux-0003](../kernel/patches/linux-0003-psci-suspend-again-after-a-wake.patch) | Not sent yet |
+
+[Remote, TV and receiver](remote-and-tv.md#sleep-and-wake) has the story behind the last one.
 
 <details>
 <summary><b>More about the Bluetooth fixes</b></summary>

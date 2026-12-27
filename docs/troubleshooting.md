@@ -133,7 +133,7 @@ ssh root@192.168.1.50 head -1 /sys/class/meson_pm/suspend_reason
 | `2` | Infrared | Another remote may use the same code |
 | `3` | A timer | Something on the box asked for it |
 | `4` | Bluetooth | With the Bluetooth remote and older [kernel fixes](kernel.md), this was the remote's battery level. Update them |
-| `8` | HDMI-CEC | The TV or receiver. Look at its HDMI-CEC settings |
+| `8` | HDMI-CEC | The TV selected the box's input, which it may also do when it is turned on. Without the current [kernel fixes](kernel.md) a receiver can wake the box too |
 
 ## Reporting a problem
 

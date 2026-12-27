@@ -18,6 +18,9 @@ app/patches       Changes to Moonfin-Core, https://github.com/Moonfin-Client/Moo
 shell/patches     Changes to flutter-pi, https://github.com/ardera/flutter-pi
 shell/plugin      MIT, as flutter-pi. The files carry their license in the first line.
 
+shell/libcec      Changes to libcec, https://github.com/Pulse-Eight/libcec
+                  GPL-2.0-or-later, as the code they change.
+
 player            GPL-2.0-or-later. Some files were adapted from Kodi (Team Kodi) and
                   from CoreELEC's version of it; each says so at the top.
 

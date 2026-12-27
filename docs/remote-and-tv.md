@@ -17,7 +17,7 @@ Moonfin takes the box's own remote over Bluetooth and over infrared, the TV's re
 
 ## Sleep and wake
 
-The behaviour is the one Kodi has on a fresh CoreELEC:
+The box turns the TV on and takes its input only when you use the box itself:
 
 ```mermaid
 sequenceDiagram
@@ -39,7 +39,10 @@ sequenceDiagram
 | Press <kbd>Power</kbd> on the box's remote | The TV goes off and the box to sleep. The next press wakes both, and the TV shows the box |
 | Turn the TV off with its own remote | The film stops, your place is saved, and the box goes to sleep |
 | Press <kbd>Power</kbd> on the box's remote right after that | The box stays on and the TV comes back |
-| Plug the box in | It wakes the TV and takes the input. Restarting only Moonfin does not |
+| Choose the box's input on the TV | The TV shows it. If it was asleep, it wakes up |
+| Turn the TV on with its own remote | If the TV comes up on the box's input, the box wakes up too. On anything else it stays asleep. Without [the kernel fixes](kernel.md) it may wake then too, but it leaves the TV alone |
+| Go from the box to live TV, an app or another input | The box leaves the TV alone |
+| Plug the box in, or restart it | It starts quietly and leaves the TV alone |
 
 Over infrared, the power button has to see the box to wake it. Over Bluetooth it doesn't, but CoreELEC doesn't let the Bluetooth chip wake the box. [The kernel fixes](kernel.md) change that.
 
@@ -65,6 +68,46 @@ ssh root@192.168.1.50 "echo 'MOONFIN_CEC=0' >> /storage/moonfin/moonfin.env && s
 ```
 
 [Settings](settings.md#change-a-setting) says how to take a setting out again.
+
+<details>
+<summary><b>Why the box doesn't take the TV by itself</b></summary>
+
+On the morning of 27 December 2026 I turned the TV on with its own remote. The box started too, and when I went to live TV, it took the TV back a second later. The TV's log and a few tests with the box asleep showed three separate faults:
+
+| What happened | Why | Fixed in |
+|---|---|---|
+| The box woke although the TV hadn't selected it | The firmware that runs while the box sleeps wakes it when the TV selects its HDMI address. That is right, but it also does so when a receiver only reports which of its inputs is on. If the box was started while the TV showed something else, it also had the TV's address instead of its own | The kernel tells the firmware the right address, and goes back to sleep if it wasn't the TV that selected the box: [common_drivers-0005](../kernel/patches/common_drivers-0005-wake-only-when-the-tv-selects-the-box.patch) and [linux-0003](../kernel/patches/linux-0003-psci-suspend-again-after-a-wake.patch), two of the [kernel fixes](kernel.md) |
+| It then told the TV to turn on and show it | Moonfin did that after every wake, no matter what woke the box | [cec_plugin.c](../shell/plugin/cec_plugin.c). It now asks the kernel what woke the box |
+| It took the TV back from live TV | libcec has a mode of its own for each TV maker. For an LG TV it poses as an LG product, and since version 8.1 it ignores what the TV shows for 30 seconds after it was turned on, and announces the box again. Others [have reported it too](https://github.com/Pulse-Eight/libcec/issues/755) | libcec: [it speaks plain HDMI-CEC to every TV now](../shell/libcec/patches/0001-speak-plain-hdmi-cec.patch) |
+
+What the box does now, message by message. The last column is the section of the HDMI-CEC specification, which is Supplement 1 of the HDMI specification 1.3:
+
+| Message | The box | Section |
+|---|---|---|
+| You use the box's remote or button | Sends Image View On and Active Source: the TV turns on and shows it | CEC 13.1, One Touch Play |
+| The TV sends Set Stream Path for the box | Wakes up if it sleeps, and answers with Active Source, once | CEC 13.2 |
+| The TV sends Request Active Source | Answers with Active Source if it is the one being shown | CEC 13.2 |
+| A receiver sends Routing Change or Routing Information | Doesn't answer, and sleeps on. The TV sends Set Stream Path if it wants the box. If the route leads away from the box, it knows that it isn't shown any more | CEC 13.2 |
+| The TV or another player sends Active Source | Doesn't answer, and knows that it isn't shown any more | CEC 13.2 |
+| Anybody asks for its power status, address or maker | Tells the truth, also while it sleeps | CEC 13.5, 13.8 and 13.13 |
+| Private commands of a TV maker | Never sends any. They are only for devices of the same maker | CEC 13.8 |
+
+> [!NOTE]
+> A TV that comes up on the box's input selects it, just as if you had chosen the input yourself. The box can't tell the two apart, so it wakes up. Some TVs come up on the last HDMI input even if an app was open when you turned them off. My LG TV does. Its log shows that it selects the input before the box is awake, so only a setting on the TV can change that.
+
+After a complete power off, which is not the same as sleep, only the remote or the box's button starts it.
+
+</details>
+
+### Let the box take the TV when it starts
+
+This is what Kodi does on CoreELEC:
+
+```bash
+ssh root@192.168.1.50 "echo 'MOONFIN_CEC_ACTIVATE_ON_START=1' >> /storage/moonfin/moonfin.env && systemctl restart moonfin"
+```
+
+It then also happens each time Moonfin is restarted.
 
 ## The HDMI address
 

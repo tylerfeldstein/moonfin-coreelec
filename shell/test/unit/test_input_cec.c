@@ -360,6 +360,16 @@ static const struct cec_case cec_cases[] = {
     { CEC_USER_CONTROL_CODE_F1_BLUE, "F1_BLUE", 401, 0, 0x100000d0f },
 };
 
+static char wake_reason[512];
+
+static void write_wake_reason(int reason) {
+    FILE *f = fopen(wake_reason, "w");
+    CHECK(f != NULL, "write %s", wake_reason);
+    if (f == NULL) return;
+    fprintf(f, "%d\nreg val:0x8%d\n", reason, reason);
+    fclose(f);
+}
+
 static void test_cec_keys(void) {
     int ok_count = 0;
     for (size_t i = 0; i < sizeof cec_cases / sizeof cec_cases[0]; i++) {
@@ -447,6 +457,27 @@ static void test_cec_keys(void) {
               fake_cec_count_named("set_active_source") == 1, "TV standby -> sleep, then wake");
     fake_run_tasks();
     fake_key_clear();
+    // Only somebody at the box takes the TV: infrared 2, Bluetooth 4, the power button 6. Not the TV (8), a timer (3) or
+    // the network (10): the box is awake and says nothing.
+    static const struct { int reason; bool takes; } wakes[] = { { 2, true }, { 8, false }, { 4, true }, { 3, false },
+                                                                { 6, true }, { 10, false } };
+    for (size_t i = 0; i < sizeof wakes / sizeof wakes[0]; i++) {
+        write_wake_reason(wakes[i].reason);
+        fake_cec_calls_clear();
+        int ready = count_cec_events("\"type\":\"ready\"");
+        fake_cec_command(CECDEVICE_TV, CECDEVICE_BROADCAST, CEC_OPCODE_STANDBY);
+        wait_cec_calls(wakes[i].takes ? 4 : 2, 500);
+        fake_sleep_ms(400);
+        int want = wakes[i].takes ? 1 : 0;
+        CHECK(fake_cec_count_named("power_on") == want && fake_cec_count_named("set_active_source") == want &&
+                  count_cec_events("\"type\":\"ready\"") == ready + 1,
+              "wake reason %d -> %s: %d power_on, %d set_active_source", wakes[i].reason, want ? "takes the TV" : "silent",
+              fake_cec_count_named("power_on"), fake_cec_count_named("set_active_source"));
+        fake_run_tasks();
+        fake_key_clear();
+    }
+    write_wake_reason(4);
+    PASS("a wake by the remote takes the TV, a wake by the TV, a timer or the network does not");
     // Power pressed while the box is still closing down for that: it stays awake (the adapter is never closed), and the
     // TV comes back on.
     fake_cec_calls_clear();
@@ -546,6 +577,9 @@ int main(int argc, char **argv) {
     fputs("2100\n", af);
     fclose(af);
     setenv("MOONFIN_CEC_EDID", edid, 1);
+    snprintf(wake_reason, sizeof wake_reason, "%s/suspend_reason", argv[4]);
+    write_wake_reason(4);
+    setenv("MOONFIN_CEC_WAKE_REASON", wake_reason, 1);
     setenv("MOONFIN_DATA_DIR", argv[4], 1);
     setenv("MOONFIN_KEY_REPEAT", "200,40", 1);
     setenv("MOONFIN_KEY_REPEAT_MAX_MS", "1000", 1);

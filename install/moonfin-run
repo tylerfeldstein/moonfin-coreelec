@@ -10,11 +10,6 @@ export FLUTTERPI_PRIMARY_BLEND=premultiplied
 export XCOMPOSEFILE="$R/app/Compose"
 # Your own settings, if any: docs/settings.md.
 [ -r /storage/moonfin/moonfin.env ] && { set -a; . /storage/moonfin/moonfin.env; set +a; }
-# As Kodi: the first start after a boot wakes the TV and takes the input; a restart of Moonfin alone does not.
-if [ -n "${RUNTIME_DIRECTORY:-}" ] && [ ! -e "$RUNTIME_DIRECTORY/started" ]; then
-  touch "$RUNTIME_DIRECTORY/started"
-  export MOONFIN_CEC_ACTIVATE_ON_START="${MOONFIN_CEC_ACTIVATE_ON_START:-1}"
-fi
 umask 077
 mkdir -p "$MOONFIN_DATA_DIR"
 

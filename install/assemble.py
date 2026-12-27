@@ -27,7 +27,7 @@ def main():
     shutil.rmtree(OUT, ignore_errors=True)
     app = OUT / 'app'
     shutil.copytree(B / 'app-bundle', app, ignore=shutil.ignore_patterns('BUILD-INFO', 'SHA256SUMS'))
-    for n in ('flutter-pi', 'keymap.conf', 'Compose'):
+    for n in ('flutter-pi', 'libcec.so.8', 'keymap.conf', 'Compose'):
         shutil.copy2(B / 'shell' / n, app / n)
     shutil.copy2(B / 'flutter/runtime/libflutter_engine.so.release', app / 'libflutter_engine.so')
     shutil.copy2(B / 'flutter/runtime/icudtl.dat', app / 'icudtl.dat')

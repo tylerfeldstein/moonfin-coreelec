@@ -43,7 +43,7 @@ ssh root@192.168.1.50 "ln -sfn releases/0123456789ab /storage/moonfin/current &&
 
 ## CoreELEC
 
-Moonfin is linked to CoreELEC's own libraries, such as FFmpeg and libcec. A CoreELEC update can replace them with versions the old build does not fit, and Moonfin then does not start. So a CoreELEC update and a new Moonfin build belong together:
+Moonfin is linked to CoreELEC's own libraries, such as FFmpeg. A CoreELEC update can replace them with versions the old build does not fit, and Moonfin then does not start. So a CoreELEC update and a new Moonfin build belong together:
 
 ```mermaid
 flowchart LR

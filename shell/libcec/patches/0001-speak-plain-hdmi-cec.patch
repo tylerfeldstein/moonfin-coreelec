@@ -1,0 +1,106 @@
+Speak plain HDMI-CEC
+
+libcec has a separate mode for each of ten TV makers and turns it on by itself.
+With an LG TV it announces itself with LG's vendor id (0F 87 00 E0 91), says
+"standby" while it is on, repeats LG's private handshake every 14 seconds, makes
+itself the active source when the TV only asks for its status, and since 8.1
+ignores for 30 seconds what the TV shows after it was turned on
+(https://github.com/Pulse-Eight/libcec/issues/755). Leave all of them off.
+
+Also in the common mode a routing message was answered with <Image View On> and
+<Active Source>. In HDMI-CEC <Active Source> means that a source has started to
+play, or it is the answer to a TV that asks:
+
+- <Set Stream Path> to our address: <Active Source>, and nothing else.
+- <Request Active Source>: <Active Source>, if we are the active source.
+- <Routing Change> and <Routing Information>: no answer. A receiver sends them
+  also when it wakes up or repeats its input while the TV shows something else.
+  If the route leads away from us, we aren't the active source any more.
+---
+diff --git a/src/libcec/devices/CECBusDevice.cpp b/src/libcec/devices/CECBusDevice.cpp
+index 85632b6..da0f74f 100644
+--- a/src/libcec/devices/CECBusDevice.cpp
++++ b/src/libcec/devices/CECBusDevice.cpp
+@@ -1269,11 +1269,20 @@ void CCECBusDevice::SetActiveRoute(uint16_t iRoute)
+   if (!map)
+     return;
+ 
+-  CCECBusDevice* newRoute = m_processor->GetDeviceByPhysicalAddress(iRoute, true);
+-  if (newRoute && newRoute->IsHandledByLibCEC() && (!ActiveSourceSent() || !newRoute->IsActiveSource()))
++  /* a route to one of our devices doesn't select it. the TV does that with <Set Stream Path>, or
++     asks with <Request Active Source>, and <Active Source> is the answer to those. a route to a
++     switch or receiver above our device changes nothing either. any other route means that
++     another picture is shown now */
++  uint16_t iMask(0xFFFF);
++  while (iMask != 0 && (iRoute & (uint16_t)(iMask << 4)) == iRoute)
++    iMask = (uint16_t)(iMask << 4);
++
++  CECDEVICEVEC devices;
++  map->GetLibCECControlled(devices);
++  for (CECDEVICEVEC::iterator it = devices.begin(); it != devices.end(); it++)
+   {
+-    // we were made the active source, send notification
+-    newRoute->ActivateSource();
++    if ((*it)->IsActiveSource() && (iRoute == 0 || ((*it)->GetCurrentPhysicalAddress() & iMask) != iRoute))
++      (*it)->MarkAsInactiveSource();
+   }
+ }
+ 
+diff --git a/src/libcec/implementations/CECCommandHandler.cpp b/src/libcec/implementations/CECCommandHandler.cpp
+index 1666187..e48d5e7 100644
+--- a/src/libcec/implementations/CECCommandHandler.cpp
++++ b/src/libcec/implementations/CECCommandHandler.cpp
+@@ -655,30 +655,17 @@ int CCECCommandHandler::HandleSetStreamPath(const cec_command &command)
+     uint16_t iStreamAddress = ((uint16_t)command.parameters[0] << 8) | ((uint16_t)command.parameters[1]);
+     LIB_CEC->AddLog(CEC_LOG_DEBUG, ">> %s (%x) sets stream path to physical address %04x", ToString(command.initiator), command.initiator, iStreamAddress);
+ 
+-    /* one of the device handled by libCEC has been made active */
+     CCECBusDevice *device = GetDeviceByPhysicalAddress(iStreamAddress);
+-    if (device)
++    if (device && device->IsHandledByLibCEC())
+     {
+-      if (device->IsHandledByLibCEC())
+-      {
+-        if (!device->IsActiveSource())
+-          device->ActivateSource();
+-        else
+-        {
+-          device->MarkAsActiveSource();
+-          device->TransmitActiveSource(true);
+-        }
+-      }
+-      return COMMAND_HANDLED;
+-    }
+-    else
+-    {
+-      // mark all devices as inactive sources
+-      CECDEVICEVEC devices;
+-      m_processor->GetDevices()->Get(devices);
+-      for (CECDEVICEVEC::iterator it = devices.begin(); it != devices.end(); it++)
+-        (*it)->MarkAsInactiveSource();
++      /* the TV selected one of our devices and waits for <Active Source>. it is on and has
++         chosen the input, so <Image View On> has no place here */
++      device->MarkAsActiveSource();
++      device->TransmitActiveSource(true);
+     }
++    else if ((device = GetDevice(command.initiator)) != NULL)
++      device->SetActiveRoute(iStreamAddress);
++    return COMMAND_HANDLED;
+   }
+ 
+   return CEC_ABORT_REASON_INVALID_OPERAND;
+diff --git a/src/libcec/implementations/CECCommandHandler.h b/src/libcec/implementations/CECCommandHandler.h
+index 070d4a5..3dffcac 100644
+--- a/src/libcec/implementations/CECCommandHandler.h
++++ b/src/libcec/implementations/CECCommandHandler.h
+@@ -60,7 +60,9 @@ namespace CEC
+     virtual bool HandleCommand(const cec_command &command);
+     virtual cec_vendor_id GetVendorId(void) { return m_vendorId; };
+     virtual void SetVendorId(cec_vendor_id vendorId) { m_vendorId = vendorId; }
+-    static bool HasSpecificHandler(cec_vendor_id vendorId) { return vendorId == CEC_VENDOR_LG || vendorId == CEC_VENDOR_SAMSUNG || vendorId == CEC_VENDOR_PANASONIC || vendorId == CEC_VENDOR_PHILIPS || vendorId == CEC_VENDOR_SHARP || vendorId == CEC_VENDOR_SHARP2 || vendorId == CEC_VENDOR_TOSHIBA || vendorId == CEC_VENDOR_TOSHIBA2 || vendorId == CEC_VENDOR_ONKYO || vendorId == CEC_VENDOR_SONY;}
++    /* speak plain HDMI-CEC to every device. the handlers for one vendor imitate the products of
++       that vendor: they send its vendor id and private commands as if they were our own */
++    static bool HasSpecificHandler(cec_vendor_id UNUSED(vendorId)) { return false; }
+ 
+     virtual bool InitHandler(void) { return true; }
+     virtual bool ActivateSource(bool bTransmitDelayedCommandsOnly = false);

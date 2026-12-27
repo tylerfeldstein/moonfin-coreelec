@@ -273,7 +273,7 @@ Most of what you see and hear is the work of other people. This repository is th
 | [Kodi](https://github.com/xbmc/xbmc) | Parts of the player were adapted from its Amlogic player |
 | [FFmpeg](https://ffmpeg.org) | Reads the files, and decodes the sound that isn't passed on |
 | [Flutter](https://github.com/flutter/flutter) | What Moonfin is written with |
-| [libcec](https://github.com/Pulse-Eight/libcec) | Talks to the TV and receiver |
+| [libcec](https://github.com/Pulse-Eight/libcec) | Talks to the TV and receiver. It comes with Moonfin, changed to [follow the HDMI-CEC specification](shell/libcec/patches) |
 | [BlueZ](https://github.com/bluez/bluez) | Bluetooth, and the program one of the kernel fixes changes |
 | [Jellyfin](https://github.com/jellyfin/jellyfin) | The server all of this was tested with |
 

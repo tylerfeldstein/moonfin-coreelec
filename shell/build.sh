@@ -4,9 +4,10 @@
 #
 #   shell/build.sh [OUT]        OUT is a path inside the container, default /out/shell (= build/shell)
 #
-# It leaves flutter-pi, keymap.conf, an empty Compose file and BUILD-INFO in OUT. Off in flutter-pi: gstreamer, Vulkan
+# It leaves flutter-pi, libcec.so.8, keymap.conf, an empty Compose file and BUILD-INFO in OUT. Off in flutter-pi: gstreamer, Vulkan
 # and libseat (the box has none of them). OpenGL is required, so that a missing EGL is an error and not a silent
-# software build. libcec is linked in; the player is loaded when Moonfin starts.
+# software build. libcec is CoreELEC's version with CoreELEC's patches and the ones in shell/libcec/patches; flutter-pi
+# finds it beside itself. The player is loaded when Moonfin starts.
 #
 # EGL, GLESv2 and GBM all resolve to the box's libMali.so (Mali-G310), which exports the gbm_* API itself;
 # the sysroot's libgbm.so links to it, so the binary's DT_NEEDED is libMali.so and no libgbm.so.1 is needed on the box.
@@ -60,12 +61,37 @@ if [ ! -f "$SYSROOT/.source-id" ] || [ "$(cat "$SYSROOT/.source-id")" != "$want_
   cp -a /out/sysroot "$SYSROOT"
   echo "$want_id" > "$SYSROOT/.source-id"
 fi
-[ -f "$SYSROOT/usr/include/libcec/cecc.h" ] && [ -e "$SYSROOT/usr/lib/libcec.so" ] || { echo "sysroot has no libcec" >&2; exit 1; }
+[ -f "$SYSROOT/usr/include/libcec/cecc.h" ] || { echo "sysroot has no libcec" >&2; exit 1; }
 [ -f "$M/player/include/moonfin_aml.h" ] || { echo "no player/include/moonfin_aml.h" >&2; exit 1; }
 
-# 3. Configure. The plugins are compiled into the flutterpi module (patch 0004); libcec is linked (patch 0009).
-# --allow-shlib-undefined: the box's libcec.so names cfsetispeed/cfsetospeed@GLIBC_2.42, which GNU ld does not
-# resolve through the sysroot here; the box's glibc 2.44 provides them at run time (same as libavutil).
+# 3. libcec, as CoreELEC's recipe builds it (toolchain/fetch-headers.sh fetched the source and the recipe), with our
+# patches on top.
+CEC=$W/libcec
+RECIPES=/build/headers/src/coreelec
+[ -d /build/headers/src/libcec/src ] || { echo "no libcec source; run toolchain/fetch-headers.sh" >&2; exit 1; }
+rm -rf "$CEC"; mkdir -p "$CEC"
+cp -a /build/headers/src/libcec "$CEC/src"
+CEC_PATCHES=""
+for p in "$RECIPES"/packages/devel/libcec/patches/*.patch "$RECIPES"/projects/Amlogic-ce/patches/libcec/*.patch \
+         $M/shell/libcec/patches/*.patch; do
+  [ -e "$p" ] || continue
+  patch -d "$CEC/src" -p1 -s --no-backup-if-mismatch < "$p"
+  CEC_PATCHES="$CEC_PATCHES $(basename "$p")@$(sha256sum "$p" | cut -c1-12)"
+  log "libcec: applied $(basename "$p")"
+done
+cmake -S "$CEC/src" -B "$CEC/build" -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE=$M/toolchain/cmake/coreelec-aarch64.cmake -DMOONFIN_SYSROOT="$SYSROOT" \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--allow-shlib-undefined" \
+  -DDISABLE_CLIENT=ON -DDISABLE_STATIC=ON -DDISABLE_BUILDINFO=ON -DSKIP_PYTHON_WRAPPER=1 \
+  -DHAVE_AOCEC_API=1 -DHAVE_LINUX_API=0 -DHAVE_IMX_API=0 -DHAVE_RPI_LIB=0 >/dev/null
+cmake --build "$CEC/build" -j"$(nproc)" >/dev/null
+LIBCEC=$(find "$CEC/build" -name 'libcec.so.8.*' -type f | head -1)
+[ -n "$LIBCEC" ] || { echo "libcec was not built" >&2; exit 1; }
+
+# 4. Configure. The plugins are compiled into the flutterpi module (patch 0004); libcec is linked (patch 0009) and
+# looked for in flutter-pi's own folder at run time.
+# --allow-shlib-undefined: libraries of the box name symbols of glibc 2.42 and later, which GNU ld does not resolve
+# through the sysroot here; the box's glibc 2.44 provides them at run time.
 PLUGINS="$M/shell/plugin/aml_player_plugin.c;$M/shell/plugin/input_plugin.c;$M/shell/plugin/cec_plugin.c"
 rm -rf "$BLD"
 cmake -S "$SRC" -B "$BLD" -G Ninja \
@@ -81,12 +107,14 @@ cmake -S "$SRC" -B "$BLD" -G Ninja \
   -DBUILD_TEXT_INPUT_PLUGIN=ON -DBUILD_RAW_KEYBOARD_PLUGIN=ON \
   -DFLUTTERPI_EXTRA_PLUGIN_SOURCES="$PLUGINS" \
   -DFLUTTERPI_EXTRA_INCLUDE_DIRS="$M/player/include;$M/shell/plugin" \
-  -DFLUTTERPI_EXTRA_LINK_LIBRARIES="-Wl,--allow-shlib-undefined;$SYSROOT/usr/lib/libcec.so"
+  -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH='$ORIGIN' \
+  -DFLUTTERPI_EXTRA_LINK_LIBRARIES="-Wl,--allow-shlib-undefined;$LIBCEC"
 
-# 4. Build and install.
+# 5. Build and install.
 cmake --build "$BLD" -j"$(nproc)"
 mkdir -p "$OUT"
 cp "$BLD/flutter-pi" "$OUT/flutter-pi"
+cp "$LIBCEC" "$OUT/libcec.so.8"
 cp "$M/shell/keymap/keymap.conf" "$OUT/keymap.conf"
 # xkbcommon needs a Compose table or flutter-pi turns keyboard input off; the box has no X11 locale data.
 printf '# empty: flutter-pi needs a compose table (XCOMPOSEFILE), the box has no X11 locale data\n' > "$OUT/Compose"
@@ -94,6 +122,7 @@ src_hash() { cat "$@" | sha256sum | cut -c1-12; }
 {
   echo "flutter-pi      $FLUTTER_PI_URL $FLUTTER_PI_COMMIT"
   echo "patches        ${PATCHES:- none}"
+  echo "libcec          $(basename "$LIBCEC")${CEC_PATCHES}"
   echo "plugins         $(for f in $M/shell/plugin/*.c; do printf '%s@%s ' "$(basename "$f")" "$(src_hash "$f")"; done)"
   echo "plugin-header   moonfin_shell.h@$(src_hash $M/shell/plugin/moonfin_shell.h)"
   echo "player-header   moonfin_aml.h@$(src_hash $M/player/include/moonfin_aml.h)"

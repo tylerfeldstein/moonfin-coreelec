@@ -13,7 +13,7 @@ Moonfin is written with Flutter, and on Linux it expects a desktop: a window sys
 
 **[flutter-pi](https://github.com/ardera/flutter-pi)** runs a Flutter app without a window system. It draws with the graphics chip and hands the picture to the display driver. The patches in [shell/patches](../shell/patches) let it draw at 1920x1080 on a 3840x2160 screen, keep the layer see-through so that the film shows below the controls, and cope with a TV that goes away and comes back.
 
-**The plugins** in [shell/plugin](../shell/plugin) are compiled into flutter-pi. One handles the remote's keys, one talks HDMI-CEC through CoreELEC's libcec, and one connects Moonfin to the player.
+**The plugins** in [shell/plugin](../shell/plugin) are compiled into flutter-pi. One handles the remote's keys, one talks HDMI-CEC through libcec, and one connects Moonfin to the player.
 
 **The player** in [player](../player) is a library of its own, with a small command line program, `amlplay`, for testing. It reads the file with CoreELEC's FFmpeg, gives the compressed video to the box's decoder, and sends sound to the HDMI output. It also sets the TV's refresh rate and picture format, and keeps picture and sound together. A few parts were adapted from Kodi's Amlogic player, and the files say which.
 
@@ -77,4 +77,4 @@ The finished program is linked to the libraries of one CoreELEC version, so a se
 
 What you see of it is in [Remote, TV and receiver](remote-and-tv.md#sleep-and-wake). This is what happens inside.
 
-The box's power button reaches the HDMI-CEC plugin. It asks the player to stop, so that the server gets your place in the film, turns the TV off, and puts the box to sleep. On waking it opens HDMI-CEC again, turns the TV on and takes the input. If the TV is off when the box starts, flutter-pi runs without a screen until there is one.
+The box's power button reaches the HDMI-CEC plugin. It asks the player to stop, so that the server gets your place in the film, turns the TV off, and puts the box to sleep. On waking it opens HDMI-CEC again and asks the kernel what woke the box. Only if that was the remote or the box's own button, it turns the TV on and takes the input. libcec is the version of CoreELEC with [two changes](../shell/libcec/patches): it speaks plain HDMI-CEC to every TV, and answers a TV that woke the box by choosing its input. It comes with Moonfin. If the TV is off when the box starts, flutter-pi runs without a screen until there is one.

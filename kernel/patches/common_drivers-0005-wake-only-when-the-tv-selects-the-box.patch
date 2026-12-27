@@ -1,0 +1,161 @@
+HDMI-CEC: wake up when the TV selects the box, and only then
+
+While the box sleeps, its power firmware answers on the CEC bus, and wakes the
+box when the physical address in AO_DEBUG_REG1 is selected. Four things didn't
+follow the HDMI-CEC specification:
+
+- The firmware also wakes the box for the routing messages of a switch or
+  receiver. Those only tell which way it points (CEC 13.2), and a receiver sends
+  them when it is turned on. A TV that wants the source behind it sends
+  <Set Stream Path>. So go back to sleep unless the TV selected the box. Needs
+  linux-0003.
+- The address was only written when a display is connected. A box that was
+  started while the TV showed another input still had 0, the address of the TV,
+  and woke up when the TV went back to its own picture. Use the address from the
+  EDID, or else the one the player announces with <Report Physical Address>: it
+  knows it from the last time. Otherwise F.F.F.F, "no address".
+- After a full power off the box would start for the same routing messages, and
+  nothing could put it back. Off is not standby: give the firmware no address.
+- The sleeping box answered <Give Device Vendor ID> with FFFFFF. Keep the one the
+  player announces, as is already done for the OSD name.
+---
+--- a/drivers/media/cec/hdmi_ao_cec.c
++++ b/drivers/media/cec/hdmi_ao_cec.c
+@@ -61,6 +61,7 @@
+ #endif
+ #include <linux/rtc.h>
+ #include <linux/timekeeping.h>
++#include <linux/psci.h>
+ DECLARE_WAIT_QUEUE_HEAD(cec_msg_wait_queue);
+ 
+ int cec_msg_dbg_en;
+@@ -1627,6 +1628,21 @@
+ 		memcpy(cec_dev->cec_info.osd_name, &tempbuf[2], (size - 2));
+ 		cec_dev->cec_info.osd_name[15] = (size - 2);
+ 	}
++	/* the firmware answers <Give Device Vendor ID> while the box sleeps */
++	if (tempbuf[1] == CEC_OC_DEVICE_VENDOR_ID && size == 5)
++		cec_dev->cec_info.vendor_id = (tempbuf[2] << 16) |
++			(tempbuf[3] << 8) | tempbuf[4];
++	/* and <Give Physical Address>. The display is not connected while the TV
++	 * shows another input, but the player knows the address from before. A
++	 * connected display sets it again.
++	 */
++	if (tempbuf[1] == CEC_OC_REPORT_PHYSICAL_ADDRESS && size == 5 &&
++	    cec_dev->dev_type != CEC_TV_ADDR) {
++		unsigned int known = cec_config2_phyaddr(0, 0);
++
++		if (!known || known == 0xffff)
++			cec_config2_phyaddr((tempbuf[2] << 8) | tempbuf[3], 1);
++	}
+ 
+ 	cec_cfg = cec_config(0, 0);
+ 	if (cec_cfg & CEC_FUNC_CFG_CEC_ON) {
+@@ -2578,6 +2594,10 @@
+ 	cec_config(cec_func, 1);
+ }
+ 
++#ifdef CONFIG_PM
++static bool cec_suspend_again(void);
++#endif
++
+ static int aml_cec_probe(struct platform_device *pdev)
+ {
+ 	struct device *cdev;
+@@ -3070,6 +3090,9 @@
+ 	cec_dev->chk_sig_free_time = false;
+ 	dprintk(1, "%s success end\n", __func__);
+ 	cec_dev->probe_finish = true;
++#ifdef CONFIG_PM
++	psci_set_suspend_again(cec_suspend_again);
++#endif
+ 	return 0;
+ 
+ tag_cec_wakeup_err:
+@@ -3151,7 +3174,66 @@
+ 	return 0;
+ }
+ 
++/* AO_DEBUG_REG1 as the power firmware got it for the last sleep */
++static unsigned int cec_firmware_addr;
++
++/* The power firmware listens to the CEC bus while the box sleeps. It answers
++ * <Give Physical Address> with the address in AO_DEBUG_REG1, and wakes the box
++ * when that address is selected. The register is only written when a display is
++ * connected, so it can still be 0, the address of the TV itself. Use what the
++ * EDID says then, or F.F.F.F, which stands for "no address".
++ */
++static void cec_phy_addr_to_firmware(void)
++{
++	unsigned int phy_addr = cec_config2_phyaddr(0, 0);
++
++	if (cec_dev->dev_type != CEC_TV_ADDR &&
++	    (!phy_addr || phy_addr == 0xffff)) {
++		phy_addr = cec_get_cur_phy_addr();
++		cec_config2_phyaddr(phy_addr ? phy_addr : 0xffff, 1);
++	}
++	cec_firmware_addr = read_ao(AO_DEBUG_REG1);
++}
++
+ #ifdef CONFIG_PM
++/* A TV selects a source with <Set Stream Path>. <Routing Change> and
++ * <Routing Information> only tell which way a switch or receiver points, also
++ * when it has just been turned on and the TV shows something else. The TV asks
++ * with <Set Stream Path> if it wants the source behind it. The firmware wakes the
++ * box for all three, so go back to sleep if it wasn't the TV.
++ *
++ * <Routing Change> by the TV itself does count. The TV sends it when the user
++ * changes the input, directly before <Set Stream Path>, and that one gets lost
++ * while the box wakes up.
++ */
++static bool cec_suspend_again(void)
++{
++	const unsigned char *msg = cec_dev->cec_wk_otp_msg;
++	const unsigned char *next;
++	unsigned int i;
++
++	if (cec_dev->wakeup_reason != CEC_WAKEUP || msg[0] < 2)
++		return false;
++	if (msg[2] != CEC_OC_ROUTING_INFORMATION &&
++	    (msg[2] != CEC_OC_ROUTING_CHANGE || !(msg[1] >> 4)))
++		return false;
++	/* the TV may have answered with <Set Stream Path> already */
++	for (i = 0; i < cec_dev->msg_idx; i++) {
++		next = cec_dev->msgbuff[i].msg;
++		if (cec_dev->msgbuff[i].len == 4 &&
++		    next[1] == CEC_OC_SET_STREAM_PATH &&
++		    ((next[2] << 8) | next[3]) == cec_config2_phyaddr(0, 0))
++			return false;
++	}
++	/* the resume cleared the logical address, without it the firmware would
++	 * no longer hear messages that are sent to the box only
++	 */
++	write_ao(AO_DEBUG_REG1, cec_firmware_addr);
++	CEC_ERR("woken by %02x:%02x, not selected by the TV, sleeping on\n",
++		msg[1], msg[2]);
++	return true;
++}
++
+ static int aml_cec_pm_prepare(struct device *dev)
+ {
+ 	unsigned int i, j;
+@@ -3225,6 +3307,7 @@
+ 			cec_clear_all_logical_addr(ee_cec);
+ 		if (!IS_ERR(cec_dev->dbg_dev->pins->sleep_state))
+ 			ret = pinctrl_pm_select_sleep_state(cec_dev->dbg_dev);
++		cec_phy_addr_to_firmware();
+ 	}
+ 	#ifdef CEC_FREEZE_WAKE_UP
+ 	}
+@@ -3347,6 +3430,11 @@
+ static void aml_cec_shutdown(struct platform_device *pdev)
+ {
+ 	/*CEC_ERR("%s\n", __func__);*/
++	/* Off, not standby: nothing could send the box back to sleep after a
++	 * wake that wasn't meant for it, so give the firmware no address.
++	 */
++	if (cec_dev->dev_type != CEC_TV_ADDR)
++		cec_config2_phyaddr(0xffff, 1);
+ 	cec_save_mail_box();
+ 	cec_dev->cec_info.power_status = CEC_PW_STANDBY;
+ 	cec_dev->cec_suspend = CEC_PW_STANDBY;

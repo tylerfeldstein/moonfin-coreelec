@@ -1,0 +1,123 @@
+Answer a selection that came before the client was registered
+
+A TV that selects a sleeping device with <Set Stream Path> wakes it up. The
+driver keeps that message, but libcec reads it while it still looks for a logical
+address. No device had the selected physical address then, so the message was
+dropped and the TV never got its <Active Source>.
+
+Remember what the TV selected last, and answer once the device is registered.
+A <Routing Change> by the TV itself counts too: it comes directly before
+<Set Stream Path>, which can get lost while the system wakes up. The routing
+messages of a switch or receiver don't count, they only tell which way it points.
+If the TV or another device became the active source in the meantime, nothing is
+sent.
+---
+diff --git a/src/libcec/CECProcessor.cpp b/src/libcec/CECProcessor.cpp
+index 48a0c70..196b1da 100644
+--- a/src/libcec/CECProcessor.cpp
++++ b/src/libcec/CECProcessor.cpp
+@@ -91,6 +91,7 @@ CCECProcessor::CCECProcessor(CLibCEC *libcec) :
+     m_iStandardLineTimeout(3),
+     m_iRetryLineTimeout(3),
+     m_iLastTransmission(0),
++    m_iSelectedPath(CEC_INVALID_PHYSICAL_ADDRESS),
+     m_bMonitor(true),
+     m_addrAllocator(NULL),
+     m_bStallCommunication(false),
+@@ -152,6 +153,7 @@ void CCECProcessor::ResetMembers(void)
+   m_iStandardLineTimeout = 3;
+   m_iRetryLineTimeout = 3;
+   m_iLastTransmission = 0;
++  m_iSelectedPath = CEC_INVALID_PHYSICAL_ADDRESS;
+   m_busDevices->ResetDeviceStatus();
+ }
+ 
+@@ -591,6 +593,12 @@ uint16_t CCECProcessor::GetDetectedPhysicalAddress(void) const
+   return m_communication ? m_communication->GetPhysicalAddress() : CEC_INVALID_PHYSICAL_ADDRESS;
+ }
+ 
++void CCECProcessor::SetSelectedPath(uint16_t iPhysicalAddress)
++{
++  CLockObject lock(m_mutex);
++  m_iSelectedPath = iPhysicalAddress;
++}
++
+ cec_adapter_type CCECProcessor::GetAdapterType(void) const
+ {
+   return m_communication ? m_communication->GetAdapterType() : ADAPTERTYPE_UNKNOWN;
+@@ -992,6 +1000,20 @@ bool CCECProcessor::RegisterClient(CECClientPtr client)
+   // report our OSD name to the TV, since some TVs don't request it
+   client->GetPrimaryDevice()->TransmitOSDName(CECDEVICE_TV, false);
+ 
++  // the TV selected this device before it was registered, and still waits for <Active Source>
++  CCECBusDevice *primary = client->GetPrimaryDevice();
++  uint16_t iSelectedPath;
++  {
++    CLockObject lock(m_mutex);
++    iSelectedPath = m_iSelectedPath;
++  }
++  if (bReturn && primary && CLibCEC::IsValidPhysicalAddress(iSelectedPath) &&
++      iSelectedPath == primary->GetCurrentPhysicalAddress() && !primary->IsActiveSource())
++  {
++    primary->MarkAsActiveSource();
++    primary->TransmitActiveSource(true);
++  }
++
+   // request the power status of the TV
+   tv->RequestPowerStatus(sourceAddress, true, true);
+   return bReturn;
+diff --git a/src/libcec/CECProcessor.h b/src/libcec/CECProcessor.h
+index 08bd8f9..3b9df45 100644
+--- a/src/libcec/CECProcessor.h
++++ b/src/libcec/CECProcessor.h
+@@ -111,6 +111,13 @@ namespace CEC
+       bool                  IsPresentDevice(cec_logical_address address);
+       bool                  IsPresentDeviceType(cec_device_type type);
+       uint16_t              GetDetectedPhysicalAddress(void) const;
++
++      /*!
++       * @brief Remember what the TV selected last. It may select one of our devices before a client
++       *        is registered, when that woke the system up. RegisterClient() answers it then.
++       * @param iPhysicalAddress The selected address, or CEC_INVALID_PHYSICAL_ADDRESS if unknown.
++       */
++      void                  SetSelectedPath(uint16_t iPhysicalAddress);
+       cec_adapter_type      GetAdapterType(void) const;
+       uint64_t              GetLastTransmission(void) const { return m_iLastTransmission; }
+       cec_logical_address   GetActiveSource(bool bRequestActiveSource = true);
+@@ -187,6 +194,7 @@ namespace CEC
+       uint8_t                                     m_iStandardLineTimeout;
+       uint8_t                                     m_iRetryLineTimeout;
+       uint64_t                                    m_iLastTransmission;
++      uint16_t                                    m_iSelectedPath;
+       CCECInputBuffer                             m_inBuffer;
+       CCECDeviceMap *                             m_busDevices;
+       std::map<cec_logical_address, CECClientPtr> m_clients;
+diff --git a/src/libcec/implementations/CECCommandHandler.cpp b/src/libcec/implementations/CECCommandHandler.cpp
+index e48d5e7..12dd277 100644
+--- a/src/libcec/implementations/CECCommandHandler.cpp
++++ b/src/libcec/implementations/CECCommandHandler.cpp
+@@ -216,6 +216,7 @@ int CCECCommandHandler::HandleActiveSource(const cec_command &command)
+     {
+       device->SetPhysicalAddress(iAddress);
+       device->MarkAsActiveSource();
++      m_processor->SetSelectedPath(iAddress);
+     }
+ 
+     m_processor->GetDevices()->SignalAll(command.opcode);
+@@ -577,6 +578,8 @@ int CCECCommandHandler::HandleRoutingChange(const cec_command &command)
+       uint16_t iNewAddress = ((uint16_t)command.parameters[2] << 8) | ((uint16_t)command.parameters[3]);
+       /** only powered on device send routing changes */
+       device->SetPowerStatus(CEC_POWER_STATUS_ON);
++      /* a switch only tells which way it points. the TV sends <Set Stream Path> if it wants that */
++      m_processor->SetSelectedPath(command.initiator == CECDEVICE_TV ? iNewAddress : CEC_INVALID_PHYSICAL_ADDRESS);
+       device->SetActiveRoute(iNewAddress);
+       return COMMAND_HANDLED;
+     }
+@@ -654,6 +657,7 @@ int CCECCommandHandler::HandleSetStreamPath(const cec_command &command)
+   {
+     uint16_t iStreamAddress = ((uint16_t)command.parameters[0] << 8) | ((uint16_t)command.parameters[1]);
+     LIB_CEC->AddLog(CEC_LOG_DEBUG, ">> %s (%x) sets stream path to physical address %04x", ToString(command.initiator), command.initiator, iStreamAddress);
++    m_processor->SetSelectedPath(iStreamAddress);
+ 
+     CCECBusDevice *device = GetDeviceByPhysicalAddress(iStreamAddress);
+     if (device && device->IsHandledByLibCEC())

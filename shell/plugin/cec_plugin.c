@@ -4,14 +4,16 @@
 // libcec 8.1.7), the same library and adapter Kodi uses. Kodi holds the adapter while it runs; this plugin opens it
 // in flutter-pi instead.
 //
-// It behaves as Kodi does with CoreELEC's default CEC settings (nothing beyond them):
+// It behaves as Kodi does with CoreELEC's default CEC settings, except that it takes the TV only when somebody uses the
+// box itself (One Touch Play). A box that starts by itself, or that the TV woke, never turns the TV on or changes its
+// input. If the TV asks for this input, libcec answers. Shipped with fixes in shell/libcec.
 //
 //   - the TV remote's keys (CEC user control codes, sent to the active source by the TV) go into the
 //     same key path as the UR02 (moonfin_key_inject, device "cec"), so the key map applies to them too;
 //   - the TV going to standby puts the box to sleep (Kodi's standby_pc_on_tv_standby = Suspend). Playback is stopped
 //     first, with a Stop key, so the server gets the resume point;
-//   - when the box wakes, and at its first start after a boot, the TV is woken and this box becomes the active source
-//     (Kodi's wake_devices = TV and activate_source). A restart of Moonfin alone does neither;
+//   - when its own remote or power button wakes the box, the TV is woken and this box becomes the active source (Kodi's
+//     wake_devices = TV and activate_source). Any other wake, and a start, does neither;
 //   - Power (the UR02's red key, routed here by the key map) puts the TV in standby and the box to sleep (Kodi's
 //     standby_tv_on_pc_standby). The same from Bluetooth and IR, with no long press;
 //   - Volume up / down / mute go to the audio system (the AV receiver), as Kodi's volume_control: volume repeats
@@ -29,7 +31,8 @@
 // default "CoreELEC", the name the TV already lists for this input), MOONFIN_CEC_PHYS (hex, for
 // example 2100: a fixed address in place of the detected one), MOONFIN_CEC_EDID (test only: the EDID text to read),
 // MOONFIN_CEC_SLEEP_WITH_TV=0 (stay awake when the TV goes off), MOONFIN_CEC_SLEEP_COMMAND (default "systemctl
-// suspend"), MOONFIN_CEC_ACTIVATE_ON_START, MOONFIN_CEC_TEST=1 (enables the injectKey method; a sleep is over at once),
+// suspend"), MOONFIN_CEC_ACTIVATE_ON_START=1 (take the TV at the start too), MOONFIN_CEC_WAKE_REASON (test only: the
+// file with the wake reason), MOONFIN_CEC_TEST=1 (enables the injectKey method; a sleep is over at once),
 // MOONFIN_CEC_LOG=1 (libcec's log to stderr).
 //
 // Channels: method "moonfin/cec": activateSource, standby, volumeUp, volumeDown, toggleMute, getState (JSON
@@ -310,6 +313,19 @@ static uint64_t asleep_ms(void) {
     return (uint64_t) ((b.tv_sec - m.tv_sec) * 1000 + (b.tv_nsec - m.tv_nsec) / 1000000);
 }
 
+// Whether somebody at the box ended the last sleep. The kernel's numbers (include/linux/amlogic/pm.h): 2 infrared,
+// 4 Bluetooth, 6 the power button, 9 another remote. The others are the TV (8), a timer (3) and the network. Without
+// the file nobody can tell, and the wake counts as one by the remote.
+static bool woken_by_user(int *reason) {
+    const char *path = getenv("MOONFIN_CEC_WAKE_REASON");
+    *reason = -1;
+    FILE *f = fopen(path != NULL && *path ? path : "/sys/class/meson_pm/suspend_reason", "r");
+    if (f == NULL) return true;
+    if (fscanf(f, "%d", reason) != 1) *reason = -1;
+    fclose(f);
+    return *reason == -1 || *reason == 2 || *reason == 4 || *reason == 6 || *reason == 9;
+}
+
 static void close_adapter(struct cec_plugin *p) {
     pthread_mutex_lock(&p->lock);
     p->open = false;
@@ -326,7 +342,8 @@ static void close_adapter(struct cec_plugin *p) {
 // adapter for a sleep too: the kernel's CEC driver answers the bus and wakes the box while it is closed.
 // Power pressed while the box is still closing down because the TV went off means "on again", not a second "off": the
 // box then stays awake. After Power itself, more presses are the same one repeated.
-// Returns whether the TV is to be turned on now: not if the box should have slept and did not.
+// Returns whether the TV is to be turned on now: not if the box should have slept and did not, and not if something
+// other than its remote woke it. The TV may then be showing something else.
 static bool sleep_box(struct cec_plugin *p, bool tv_too) {
     pthread_mutex_lock(&p->lock);
     bool stale = p->slept_at != 0 && now_ms() - p->slept_at < (p->test_mode ? 300 : 5000);
@@ -367,8 +384,14 @@ static bool sleep_box(struct cec_plugin *p, bool tv_too) {
     p->n_jobs = 0;
     if (quit) push_job_locked(p, JOB_QUIT);
     pthread_mutex_unlock(&p->lock);
-    LOG("sleep: %s (rc %d)\n", slept ? "slept" : "did not sleep", rc);
-    return slept;
+    if (!slept) {
+        LOG("sleep: did not sleep (rc %d)\n", rc);
+        return false;
+    }
+    int reason;
+    bool user = woken_by_user(&reason);
+    LOG("sleep: slept, woken by %s (%d)\n", user ? "the remote" : "something else, leaving the TV alone", reason);
+    return user;
 }
 
 static void run_job(struct cec_plugin *p, enum job_kind job) {
