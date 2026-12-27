@@ -362,6 +362,8 @@ static const struct cec_case cec_cases[] = {
 
 static char wake_reason[512];
 
+static char sleep_fails[1024], cancel_sleep[1024];
+
 static void write_wake_reason(int reason) {
     FILE *f = fopen(wake_reason, "w");
     CHECK(f != NULL, "write %s", wake_reason);
@@ -478,6 +480,48 @@ static void test_cec_keys(void) {
     }
     write_wake_reason(4);
     PASS("a wake by the remote takes the TV, a wake by the TV, a timer or the network does not");
+    // The kernel calls the sleep off: the adapter opens again at once, and the old wake reason counts for nothing.
+    FILE *flag = fopen(cancel_sleep, "w");
+    CHECK(flag != NULL, "write %s", cancel_sleep);
+    if (flag != NULL) fclose(flag);
+    fake_cec_calls_clear();
+    int ready_cancelled = count_cec_events("\"type\":\"ready\"");
+    fake_cec_command(CECDEVICE_TV, CECDEVICE_BROADCAST, CEC_OPCODE_STANDBY);
+    fake_sleep_ms(600);
+    CHECK(fake_cec_count_named("power_on") == 0 && fake_cec_count_named("set_active_source") == 0 &&
+              count_cec_events("\"type\":\"ready\"") == ready_cancelled + 1,
+          "cancelled sleep: %d power_on, %d set_active_source, %d ready", fake_cec_count_named("power_on"),
+          fake_cec_count_named("set_active_source"), count_cec_events("\"type\":\"ready\"") - ready_cancelled);
+    remove(cancel_sleep);
+    fake_sleep_ms(400);
+    fake_run_tasks();
+    fake_key_clear();
+    PASS("a sleep the kernel called off opens the adapter again and leaves the TV alone");
+    // The TV selects the box while it is still closing down for the TV's standby: it stays awake, and libcec answers. The
+    // route of a receiver, or another address, is no such selection.
+    static const struct {
+        int from, opcode, size;
+        unsigned char data[4];
+        bool stays;
+    } routes[] = {
+        {CECDEVICE_TV, CEC_OPCODE_SET_STREAM_PATH, 2, {0x21, 0x00}, true},
+        {CECDEVICE_TV, CEC_OPCODE_ROUTING_CHANGE, 4, {0x00, 0x00, 0x21, 0x00}, true},
+        {CECDEVICE_TV, CEC_OPCODE_SET_STREAM_PATH, 2, {0x10, 0x00}, false},
+        {CECDEVICE_AUDIOSYSTEM, CEC_OPCODE_ROUTING_CHANGE, 4, {0x22, 0x00, 0x21, 0x00}, false},
+    };
+    for (size_t i = 0; i < sizeof routes / sizeof routes[0]; i++) {
+        fake_cec_calls_clear();
+        int ready = count_cec_events("\"type\":\"ready\"");
+        fake_cec_command(CECDEVICE_TV, CECDEVICE_BROADCAST, CEC_OPCODE_STANDBY);
+        fake_sleep_ms(10);
+        fake_cec_command_data(routes[i].from, CECDEVICE_BROADCAST, routes[i].opcode, routes[i].data, routes[i].size);
+        fake_sleep_ms(800);
+        CHECK(count_cec_events("\"type\":\"ready\"") == ready + (routes[i].stays ? 0 : 1),
+              "selection %zu while closing down -> %s", i, routes[i].stays ? "stays awake" : "sleeps");
+        fake_run_tasks();
+        fake_key_clear();
+    }
+    PASS("the TV selecting the box while it closes down keeps it awake, a receiver's route does not");
     // Power pressed while the box is still closing down for that: it stays awake (the adapter is never closed), and the
     // TV comes back on.
     fake_cec_calls_clear();
@@ -583,7 +627,20 @@ int main(int argc, char **argv) {
     setenv("MOONFIN_DATA_DIR", argv[4], 1);
     setenv("MOONFIN_KEY_REPEAT", "200,40", 1);
     setenv("MOONFIN_KEY_REPEAT_MAX_MS", "1000", 1);
-    setenv("MOONFIN_CEC_SLEEP_COMMAND", "true", 1);
+    snprintf(sleep_fails, sizeof sleep_fails, "%s/suspend_fails", argv[4]);
+    snprintf(cancel_sleep, sizeof cancel_sleep, "%s/cancel_sleep", argv[4]);
+    remove(cancel_sleep);
+    FILE *fails = fopen(sleep_fails, "w");
+    CHECK(fails != NULL, "write %s", sleep_fails);
+    if (fails != NULL) {
+        fputs("0\n", fails);
+        fclose(fails);
+    }
+    setenv("MOONFIN_CEC_SLEEP_FAILS", sleep_fails, 1);
+    setenv("CANCEL_SLEEP", cancel_sleep, 1);
+    // "sleeps", or adds one to the count of sleeps that were called off
+    setenv("MOONFIN_CEC_SLEEP_COMMAND",
+           "[ ! -e \"$CANCEL_SLEEP\" ] || echo $(($(cat \"$MOONFIN_CEC_SLEEP_FAILS\") + 1)) > \"$MOONFIN_CEC_SLEEP_FAILS\"", 1);
     setenv("MOONFIN_CEC_TEST", "1", 1);
     unsetenv("MOONFIN_CEC");
     unsetenv("MOONFIN_CEC_PHYS");

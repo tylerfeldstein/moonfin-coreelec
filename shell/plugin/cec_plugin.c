@@ -88,6 +88,7 @@ struct cec_plugin {
     cec_logical_address logical_address;
     bool sleep_with_tv;
     const char *sleep_command;
+    bool selected;      // the TV selected this box after it had sent its last standby
     uint64_t slept_at;  // when the last sleep ended (now_ms), to drop standby messages that crossed it
     bool activate_on_start;
     bool test_mode;
@@ -233,9 +234,27 @@ static void on_key_press(void *cbparam, const cec_keypress *key) {
     handle_cec_key(cbparam, key->keycode, key->duration == 0);
 }
 
+// Whether the TV selects this box with the command: <Set Stream Path>, or the <Routing Change> it sends directly before
+// that. The one of a receiver only tells which way it points.
+static bool selects_us(const struct cec_plugin *p, const cec_command *cmd) {
+    const uint8_t *d = cmd->parameters.data;
+    if (p->physical_address == 0 || cmd->initiator != CECDEVICE_TV) return false;
+    if (cmd->opcode == CEC_OPCODE_SET_STREAM_PATH && cmd->parameters.size >= 2)
+        return ((d[0] << 8) | d[1]) == p->physical_address;
+    if (cmd->opcode == CEC_OPCODE_ROUTING_CHANGE && cmd->parameters.size >= 4)
+        return ((d[2] << 8) | d[3]) == p->physical_address;
+    return false;
+}
+
 static void on_command(void *cbparam, const cec_command *cmd) {
     struct cec_plugin *p = cbparam;
     char json[160];
+    bool selected = selects_us(p, cmd);
+    if (selected || (cmd->opcode == CEC_OPCODE_STANDBY && cmd->initiator == CECDEVICE_TV)) {
+        pthread_mutex_lock(&p->lock);
+        p->selected = selected;
+        pthread_mutex_unlock(&p->lock);
+    }
     if (cmd->opcode == CEC_OPCODE_STANDBY && cmd->initiator == CECDEVICE_TV) {
         snprintf(json, sizeof json, "{\"type\":\"standby\",\"from\":%d}", cmd->initiator);
         emit(p, json);
@@ -313,6 +332,18 @@ static uint64_t asleep_ms(void) {
     return (uint64_t) ((b.tv_sec - m.tv_sec) * 1000 + (b.tv_nsec - m.tv_nsec) / 1000000);
 }
 
+// How often the kernel began to go to sleep and called it off, or -1 if it does not say. The TV selecting the box at that
+// moment is such a case (kernel/patches/common_drivers-0007).
+static long cancelled_sleeps(void) {
+    const char *path = getenv("MOONFIN_CEC_SLEEP_FAILS");
+    long n = -1;
+    FILE *f = fopen(path != NULL && *path ? path : "/sys/power/suspend_stats/fail", "r");
+    if (f == NULL) return -1;
+    if (fscanf(f, "%ld", &n) != 1) n = -1;
+    fclose(f);
+    return n;
+}
+
 // Whether somebody at the box ended the last sleep. The kernel's numbers (include/linux/amlogic/pm.h): 2 infrared,
 // 4 Bluetooth, 6 the power button, 9 another remote. The others are the TV (8), a timer (3) and the network. Without
 // the file nobody can tell, and the wake counts as one by the remote.
@@ -341,7 +372,8 @@ static void close_adapter(struct cec_plugin *p) {
 // Stop playback, put the box to sleep and return once it is awake again with the adapter open. Kodi closes the
 // adapter for a sleep too: the kernel's CEC driver answers the bus and wakes the box while it is closed.
 // Power pressed while the box is still closing down because the TV went off means "on again", not a second "off": the
-// box then stays awake. After Power itself, more presses are the same one repeated.
+// box then stays awake. After Power itself, more presses are the same one repeated. The same goes for a TV that selects
+// the box in that time; it already gets its answer from libcec.
 // Returns whether the TV is to be turned on now: not if the box should have slept and did not, and not if something
 // other than its remote woke it. The TV may then be showing something else.
 static bool sleep_box(struct cec_plugin *p, bool tv_too) {
@@ -360,20 +392,40 @@ static bool sleep_box(struct cec_plugin *p, bool tv_too) {
         bool on_again = false;
         for (int i = 0; i < p->n_jobs; i++) on_again |= p->jobs[i] == JOB_SLEEP_ALL;
         if (on_again) p->slept_at = now_ms();  // the presses still waiting are then dropped as repeats
+        bool selected = p->selected;
         pthread_mutex_unlock(&p->lock);
         if (on_again) {
             LOG("sleep: Power was pressed, staying on\n");
             return true;
         }
+        if (selected) {
+            LOG("sleep: the TV selected the box again, staying on\n");
+            return false;
+        }
     }
     close_adapter(p);
+    // Closing takes a moment, and what the TV selects in it no longer gets an answer from libcec. The kernel looks after
+    // whatever comes later.
+    pthread_mutex_lock(&p->lock);
+    bool selected_late = !tv_too && p->selected;
+    pthread_mutex_unlock(&p->lock);
+    if (selected_late) {
+        LOG("sleep: the TV selected the box while it was closing down, staying on\n");
+        if (!open_adapter(p)) LOG("after sleep: %s\n", p->open_error);
+        return true;
+    }
 
+    // The command returns before the sleep. A sleep that was called off never shows in the clock, so watch the kernel's
+    // count too: the TV may have selected the box and waits for the answer, which needs the adapter.
     uint64_t before = asleep_ms();
+    long cancelled_before = cancelled_sleeps();
     int rc = system(p->sleep_command);
-    bool slept = p->test_mode && rc == 0;
-    for (int i = 0; rc == 0 && i < 150 && !slept; i++) {
+    bool cancelled = cancelled_sleeps() > cancelled_before;
+    bool slept = p->test_mode && rc == 0 && !cancelled;
+    for (int i = 0; rc == 0 && i < 150 && !slept && !cancelled; i++) {
         usleep(200000);
         slept = asleep_ms() > before + 200;
+        cancelled = !slept && cancelled_sleeps() > cancelled_before;
     }
     if (!open_adapter(p)) LOG("after sleep: %s\n", p->open_error);
     pthread_mutex_lock(&p->lock);
@@ -385,7 +437,7 @@ static bool sleep_box(struct cec_plugin *p, bool tv_too) {
     if (quit) push_job_locked(p, JOB_QUIT);
     pthread_mutex_unlock(&p->lock);
     if (!slept) {
-        LOG("sleep: did not sleep (rc %d)\n", rc);
+        LOG("sleep: %s (rc %d)\n", cancelled ? "the kernel called it off, staying on" : "did not sleep", rc);
         return false;
     }
     int reason;

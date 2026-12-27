@@ -20,6 +20,7 @@ I found a few faults in CoreELEC's kernel and drivers while testing, and sent th
 | The box turns itself on again seconds after you turned it off with a Bluetooth remote | [linux-0002](../kernel/patches/linux-0002-bluetooth-disconnect-a-device-that-comes-back.patch) | [CoreELEC, pull request 448](https://github.com/CoreELEC/CoreELEC/pull/448) |
 | The box wakes up when a receiver is turned on or changes its input, or when the TV goes back to live TV | [common_drivers-0005](../kernel/patches/common_drivers-0005-wake-only-when-the-tv-selects-the-box.patch) and [linux-0003](../kernel/patches/linux-0003-psci-suspend-again-after-a-wake.patch) | [CoreELEC, pull request 450](https://github.com/CoreELEC/CoreELEC/pull/450), and [common_drivers, pull request 79](https://github.com/CoreELEC/common_drivers/pull/79) |
 | The box now and then stays on when you turn the TV off | [common_drivers-0006](../kernel/patches/common_drivers-0006-wait-for-the-cec-line.patch) | [common_drivers, pull request 78](https://github.com/CoreELEC/common_drivers/pull/78) |
+| The box goes to sleep although you have just chosen it on the TV | [common_drivers-0007](../kernel/patches/common_drivers-0007-stay-awake-when-the-tv-selects-the-box.patch) | Not sent yet |
 
 The first four are still needed with the nightly this repository uses, 20261224. A later nightly with CoreELEC's own fixes shouldn't need them, but I haven't tried one yet.
 

@@ -766,12 +766,18 @@ void fake_cec_key(int keycode, unsigned duration) {
 }
 
 void fake_cec_command(int initiator, int destination, int opcode) {
+    fake_cec_command_data(initiator, destination, opcode, NULL, 0);
+}
+
+void fake_cec_command_data(int initiator, int destination, int opcode, const unsigned char *data, int size) {
     cec_command cmd;
     memset(&cmd, 0, sizeof cmd);
     cmd.initiator = (cec_logical_address) initiator;
     cmd.destination = (cec_logical_address) destination;
     cmd.opcode = (cec_opcode) opcode;
     cmd.opcode_set = 1;
+    if (size > 0) memcpy(cmd.parameters.data, data, (size_t) size);
+    cmd.parameters.size = (uint8_t) size;
     cec_config->callbacks->commandReceived(cec_config->callbackParam, &cmd);
 }
 

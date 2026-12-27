@@ -128,6 +128,7 @@ int fake_cec_count_named(const char *name);
 void fake_cec_key(int keycode, unsigned duration);
 // Sends a received CEC command to the commandReceived callback.
 void fake_cec_command(int initiator, int destination, int opcode);
+void fake_cec_command_data(int initiator, int destination, int opcode, const unsigned char *data, int size);
 bool fake_cec_wait_open(int timeout_ms);
 void *fake_cec_config_ptr(void);  // the libcec_configuration given to libcec_initialise
 

@@ -82,12 +82,14 @@ On the morning of 27 December 2026 I turned the TV on with its own remote. The b
 
 The tests for that turned up a fourth fault. Once, the TV was turned off and the box stayed on. All HDMI-CEC devices share one line, and the kernel's driver sometimes began to send while the TV was still sending. The box could then miss the TV's message: with both of them sending all the time, it missed 3 of 60. The driver now waits until the line is free, as the specification asks (CEC 9): [common_drivers-0006](../kernel/patches/common_drivers-0006-wait-for-the-cec-line.patch).
 
+A fifth one was there with CoreELEC's own driver too. Going to sleep takes a few seconds: Moonfin closes the film, the system prepares, and only then does the firmware listen to the TV. If you turned the TV off and on again and chose the box in that time, it received the message and went to sleep all the same. The TV then showed an input without a picture until you chose it again. Now it stays awake and answers the TV: [cec_plugin.c](../shell/plugin/cec_plugin.c) looks after the first seconds, and [common_drivers-0007](../kernel/patches/common_drivers-0007-stay-awake-when-the-tv-selects-the-box.patch) after the rest.
+
 What the box does now, message by message. The last column is the section of the HDMI-CEC specification, which is Supplement 1 of the HDMI specification 1.3:
 
 | Message | The box | Section |
 |---|---|---|
 | You use the box's remote or button | Sends Image View On and Active Source: the TV turns on and shows it | CEC 13.1, One Touch Play |
-| The TV sends Set Stream Path for the box | Wakes up if it sleeps, and answers with Active Source, once | CEC 13.2 |
+| The TV sends Set Stream Path for the box | Wakes up if it sleeps, stays awake if it is just going to sleep, and answers with Active Source, once | CEC 13.2 |
 | The TV sends Request Active Source | Answers with Active Source if it is the one being shown | CEC 13.2 |
 | A receiver sends Routing Change or Routing Information | Doesn't answer, and sleeps on. The TV sends Set Stream Path if it wants the box. If the route leads away from the box, it knows that it isn't shown any more | CEC 13.2 |
 | The TV or another player sends Active Source | Doesn't answer, and knows that it isn't shown any more | CEC 13.2 |
