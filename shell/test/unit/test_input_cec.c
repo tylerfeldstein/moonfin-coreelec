@@ -638,6 +638,14 @@ int main(int argc, char **argv) {
     }
     setenv("MOONFIN_CEC_SLEEP_FAILS", sleep_fails, 1);
     setenv("CANCEL_SLEEP", cancel_sleep, 1);
+    char wake_file[512], wake_by[4] = "";
+    snprintf(wake_file, sizeof wake_file, "%s/wake_tv_only", argv[4]);
+    FILE *wf = fopen(wake_file, "w");
+    if (wf != NULL) {
+        fputs("0\n", wf);
+        fclose(wf);
+    }
+    setenv("MOONFIN_CEC_WAKE_FILE", wake_file, 1);
     // "sleeps", or adds one to the count of sleeps that were called off
     setenv("MOONFIN_CEC_SLEEP_COMMAND",
            "[ ! -e \"$CANCEL_SLEEP\" ] || echo $(($(cat \"$MOONFIN_CEC_SLEEP_FAILS\") + 1)) > \"$MOONFIN_CEC_SLEEP_FAILS\"", 1);
@@ -661,6 +669,11 @@ int main(int argc, char **argv) {
     CHECK(fake_cec_count_named("power_on") == 0 && fake_cec_count_named("standby") == 0 &&
               fake_cec_count_named("set_active_source") == 0,
           "opening the adapter powers nothing and takes no source: %s", cec_calls_summary(sum, sizeof sum));
+    if ((wf = fopen(wake_file, "r")) != NULL) {
+        if (fgets(wake_by, sizeof wake_by, wf) == NULL) wake_by[0] = 0;
+        fclose(wf);
+    }
+    CHECK(wake_by[0] == '1', "only the TV may wake the box: '%s'", wake_by);
     CHECK(count_cec_events("\"type\":\"ready\"") >= 1, "ready event (sent on open, or replayed to the listener)");
     // A second listener (cancel + listen) gets the ready event again.
     int ready_before = count_cec_events("\"type\":\"ready\"");

@@ -13,7 +13,7 @@ its register, behave as before.
 ---
 --- a/drivers/media/cec/hdmi_ao_cec.c
 +++ b/drivers/media/cec/hdmi_ao_cec.c
-@@ -380,6 +380,35 @@
+@@ -379,6 +379,35 @@
  	return true;
  }
  
@@ -49,7 +49,7 @@ its register, behave as before.
  /* Return value: < 0: fail, > 0: success */
  int cec_ll_tx(const unsigned char *msg, unsigned char len, unsigned char signal_free_time)
  {
-@@ -451,6 +480,11 @@
+@@ -450,6 +479,11 @@
  			return CEC_FAIL_BUSY;
  		}
  	}
@@ -63,7 +63,7 @@ its register, behave as before.
  	else
 --- a/drivers/media/cec/hdmi_aocec_api.c
 +++ b/drivers/media/cec/hdmi_aocec_api.c
-@@ -2700,9 +2700,17 @@
+@@ -2700,9 +2700,19 @@
  {
  	unsigned int reg;
  
@@ -78,6 +78,8 @@ its register, behave as before.
  	case CEC_CHIP_SC2:
  	case CEC_CHIP_S4:
 +	case CEC_CHIP_S6:
++	case CEC_CHIP_S7:
++	case CEC_CHIP_S7D:
  		/* GPIOH_3 */
  		reg = read_pad_reg(PADCTRL_GPIOH_I);
  		reg = (reg >> 3) & 0x1;

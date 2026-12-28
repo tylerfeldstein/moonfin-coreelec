@@ -16,6 +16,10 @@ SETTINGS = {
                             'over the HDMI cable: power, input and the TV\'s own remote.'),
         'MOONFIN_CEC_SLEEP_WITH_TV': dict(YES_NO, name='Sleep when the TV turns off', default='1',
                                           info='The box goes to sleep when the TV does.'),
+        'MOONFIN_CEC_WAKE_BY_RECEIVER': dict(YES_NO, name='A receiver may wake the box', default='0',
+                                             info='The box then also wakes up when you choose it on the receiver, and '
+                                             'each time the receiver turns on with that input. When off, only the TV '
+                                             'and the box\'s own remote wake it.'),
         'MOONFIN_CEC_ACTIVATE_ON_START': dict(YES_NO, name='Turn the TV on when Moonfin starts', default='0',
                                               info='Also takes the TV\'s input. This happens at every start of '
                                               'Moonfin, not only when you turn the box on.'),

@@ -59,6 +59,16 @@ Over infrared, the power button has to see the box to wake it. Over Bluetooth it
 ssh root@192.168.1.50 "echo 'MOONFIN_CEC_SLEEP_WITH_TV=0' >> /storage/moonfin/moonfin.env && systemctl restart moonfin"
 ```
 
+### Let the receiver wake the box
+
+If you switch inputs on the receiver and not on the TV, the box sleeps on when you choose it there. It would otherwise also start each time the receiver is turned on with that input, even if you want to watch something else. To let the receiver wake it:
+
+```bash
+ssh root@192.168.1.50 "echo 'MOONFIN_CEC_WAKE_BY_RECEIVER=1' >> /storage/moonfin/moonfin.env && systemctl restart moonfin"
+```
+
+On the settings page this is **A receiver may wake the box**. It only makes a difference with the [kernel fixes](kernel.md); without them the receiver always wakes the box.
+
 ### Have nothing to do with HDMI-CEC
 
 The volume buttons then do nothing.
@@ -76,13 +86,15 @@ On the morning of 27 December 2026 I turned the TV on with its own remote. The b
 
 | What happened | Why | Fixed in |
 |---|---|---|
-| The box woke although the TV hadn't selected it | The firmware that runs while the box sleeps wakes it when the TV selects its HDMI address. That is right, but it also does so when a receiver only reports which of its inputs is on. If the box was started while the TV showed something else, it also had the TV's address instead of its own | The kernel tells the firmware the right address, and goes back to sleep if it wasn't the TV that selected the box: [common_drivers-0005](../kernel/patches/common_drivers-0005-wake-only-when-the-tv-selects-the-box.patch) and [linux-0003](../kernel/patches/linux-0003-psci-suspend-again-after-a-wake.patch), two of the [kernel fixes](kernel.md) |
+| The box woke although the TV hadn't selected it | The firmware that runs while the box sleeps wakes it when the TV selects its HDMI address. That is right, but it also does so when a receiver only reports which of its inputs is on. If the box was started while the TV showed something else, it also had the TV's address instead of its own | The kernel tells the firmware the right address, and goes back to sleep if it wasn't the TV that selected the box: [common_drivers-0009](../kernel/patches/common_drivers-0009-tell-the-firmware-the-address.patch), [common_drivers-0010](../kernel/patches/common_drivers-0010-let-only-the-tv-wake-the-box.patch) and [linux-0003](../kernel/patches/linux-0003-psci-suspend-again-after-a-wake.patch), three of the [kernel fixes](kernel.md) |
 | It then told the TV to turn on and show it | Moonfin did that after every wake, no matter what woke the box | [cec_plugin.c](../shell/plugin/cec_plugin.c). It now asks the kernel what woke the box |
 | It took the TV back from live TV | libcec has a mode of its own for each TV maker. For an LG TV it poses as an LG product, and since version 8.1 it ignores what the TV shows for 30 seconds after it was turned on, and announces the box again. Others [have reported it too](https://github.com/Pulse-Eight/libcec/issues/755) | libcec: [it speaks plain HDMI-CEC to every TV now](../shell/libcec/patches/0001-speak-plain-hdmi-cec.patch) |
 
 The tests for that turned up a fourth fault. Once, the TV was turned off and the box stayed on. All HDMI-CEC devices share one line, and the kernel's driver sometimes began to send while the TV was still sending. The box could then miss the TV's message: with both of them sending all the time, it missed 3 of 60. The driver now waits until the line is free, as the specification asks (CEC 9): [common_drivers-0006](../kernel/patches/common_drivers-0006-wait-for-the-cec-line.patch).
 
 A fifth one was there with CoreELEC's own driver too. Going to sleep takes a few seconds: Moonfin closes the film, the system prepares, and only then does the firmware listen to the TV. If you turned the TV off and on again and chose the box in that time, it received the message and went to sleep all the same. The TV then showed an input without a picture until you chose it again. Now it stays awake and answers the TV: [cec_plugin.c](../shell/plugin/cec_plugin.c) looks after the first seconds, and [common_drivers-0007](../kernel/patches/common_drivers-0007-stay-awake-when-the-tv-selects-the-box.patch) after the rest.
+
+The sixth was found by Portisch of CoreELEC, who tried the fix for the first one. The firmware and the kernel take turns with the HDMI-CEC chip, and each set it up from the beginning. What the TV said just then was thrown away, although the chip had received it. If you turned the TV off in that moment, the box stayed on. The driver now reads the message first: [common_drivers-0011](../kernel/patches/common_drivers-0011-keep-a-message-at-the-hand-over.patch). About 0.2 seconds are left in which the firmware starts and nobody listens.
 
 What the box does now, message by message. The last column is the section of the HDMI-CEC specification, which is Supplement 1 of the HDMI specification 1.3:
 
@@ -91,7 +103,7 @@ What the box does now, message by message. The last column is the section of the
 | You use the box's remote or button | Sends Image View On and Active Source: the TV turns on and shows it | CEC 13.1, One Touch Play |
 | The TV sends Set Stream Path for the box | Wakes up if it sleeps, stays awake if it is just going to sleep, and answers with Active Source, once | CEC 13.2 |
 | The TV sends Request Active Source | Answers with Active Source if it is the one being shown | CEC 13.2 |
-| A receiver sends Routing Change or Routing Information | Doesn't answer, and sleeps on. The TV sends Set Stream Path if it wants the box. If the route leads away from the box, it knows that it isn't shown any more | CEC 13.2 |
+| A receiver sends Routing Change or Routing Information | Doesn't answer, and sleeps on, unless you [let the receiver wake it](#let-the-receiver-wake-the-box). It listens for three seconds first, because the TV sends Set Stream Path if it wants the box. If the route leads away from the box, it knows that it isn't shown any more | CEC 13.2 |
 | The TV or another player sends Active Source | Doesn't answer, and knows that it isn't shown any more | CEC 13.2 |
 | Anybody asks for its power status, address or maker | Tells the truth, also while it sleeps | CEC 13.5, 13.8 and 13.13 |
 | It wants to send something itself | Waits until no other device is sending | CEC 9 |

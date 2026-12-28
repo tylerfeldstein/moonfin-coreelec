@@ -17,19 +17,20 @@ gets its <Active Source> then (CEC 13.2).
 ---
 --- a/drivers/media/cec/hdmi_ao_cec.c
 +++ b/drivers/media/cec/hdmi_ao_cec.c
-@@ -62,6 +62,7 @@
- #include <linux/rtc.h>
- #include <linux/timekeeping.h>
- #include <linux/psci.h>
+@@ -39,6 +39,7 @@
+ #include <linux/notifier.h>
+ #include <linux/random.h>
+ #include <linux/pm_wakeup.h>
 +#include <linux/suspend.h>
- DECLARE_WAIT_QUEUE_HEAD(cec_msg_wait_queue);
- 
- int cec_msg_dbg_en;
-@@ -153,6 +154,92 @@
+ #include <linux/pm_wakeirq.h>
+ #include <linux/pm.h>
+ #include <linux/poll.h>
+@@ -152,6 +153,93 @@
  	return 0;
  }
  
 +#ifdef CONFIG_PM
++static struct notifier_block cec_pm_nb;
 +/* from the start of a suspend until the system is up again */
 +static bool cec_pm_transition;
 +/* the TV selected the box in that time */
@@ -118,7 +119,7 @@ gets its <Active Source> then (CEC 13.2).
  void cecb_irq_handle(void)
  {
  	u32 intr_cec;
-@@ -182,6 +269,7 @@
+@@ -181,6 +269,7 @@
  	if ((intr_cec & CEC_IRQ_RX_EOM) || lock) {
  		cecb_pick_msg(rx_msg, &rx_len);
  		dprintk(L_2, "RX_EOM\n");
@@ -126,7 +127,7 @@ gets its <Active Source> then (CEC 13.2).
  		cec_store_msg_to_buff(rx_len, rx_msg);
  		cec_new_msg_push();
  		dwork = &cec_dev->cec_work;
-@@ -345,6 +433,7 @@
+@@ -344,6 +433,7 @@
  		if ((-1) == ceca_rx_irq_handle(rx_msg, &rx_len))
  			return;
  
@@ -134,7 +135,7 @@ gets its <Active Source> then (CEC 13.2).
  		cec_store_msg_to_buff(rx_len, rx_msg);
  		cec_new_msg_push();
  		mod_delayed_work(cec_dev->cec_thread, dwork, 0);
-@@ -550,8 +639,14 @@
+@@ -549,8 +639,14 @@
  		return false;
  	if (!cec_dev->framework_on || cec_dev->msg_num > 0)
  		return true;
@@ -151,7 +152,7 @@ gets its <Active Source> then (CEC 13.2).
  }
  
  static void cec_store_msg_to_buff(unsigned char len, unsigned char *msg)
-@@ -1600,6 +1695,7 @@
+@@ -1599,6 +1695,7 @@
  		if (copy_to_user(buf, &cec_dev->msgbuff[idx].msg[0], len))
  			return -EINVAL;
  		CEC_INFO("read msg from buff len=%d, idx = %d\n", len, idx);
@@ -159,7 +160,7 @@ gets its <Active Source> then (CEC 13.2).
  		/* notify uplayer to read all stored msg */
  		if (cec_dev->msg_num > 0)
  			cec_stored_msg_push();
-@@ -1634,6 +1730,7 @@
+@@ -1633,6 +1730,7 @@
  	/*CEC_ERR("read msg end\n");*/
  	if (copy_to_user(buf, rx_msg, rx_len))
  		return -EINVAL;
@@ -167,23 +168,17 @@ gets its <Active Source> then (CEC 13.2).
  	/*CEC_INFO("read msg len=%d\n", rx_len);*/
  	return rx_len;
  }
-@@ -2630,6 +2727,7 @@
- 
- #ifdef CONFIG_PM
- static bool cec_suspend_again(void);
-+static struct notifier_block cec_pm_nb;
- #endif
- 
- static int aml_cec_probe(struct platform_device *pdev)
-@@ -3126,6 +3224,7 @@
- 	cec_dev->probe_finish = true;
- #ifdef CONFIG_PM
- 	psci_set_suspend_again(cec_suspend_again);
+@@ -3099,6 +3197,9 @@
+ 	#endif
+ 	cec_debug_fs_init();
+ 	cec_irq_enable(true);
++#ifdef CONFIG_PM
 +	register_pm_notifier(&cec_pm_nb);
- #endif
- 	return 0;
- 
-@@ -3167,6 +3266,9 @@
++#endif
+ 	/* still check bus by default, maybe not necessary */
+ 	cec_dev->sw_chk_bus = false;
+ 	cec_dev->chk_sig_free_time = false;
+@@ -3144,6 +3245,9 @@
  static int aml_cec_remove(struct platform_device *pdev)
  {
  	/*CEC_INFO("%s\n", __func__);*/
@@ -193,8 +188,21 @@ gets its <Active Source> then (CEC 13.2).
  	if (cec_dev->cec_num > ENABLE_ONE_CEC) {
  		free_irq(cec_dev->irq_ceca, (void *)cec_dev);
  		free_irq(cec_dev->irq_cecb, (void *)cec_dev);
-@@ -3268,6 +3370,46 @@
- 	return true;
+@@ -3194,6 +3298,12 @@
+ 		CEC_INFO("%s cec_dev is null\n", __func__);
+ 		return 0;
+ 	}
++	/* pm_system_wakeup() has no effect before the programs are frozen: the
++	 * kernel clears it then. Selections from before that count as well.
++	 */
++	WRITE_ONCE(cec_pm_prepared, true);
++	if (READ_ONCE(cec_selected_in_transition))
++		return -EBUSY;
+ 	/*initial msg buffer*/
+ 	/* cec_dev->wakeup_st = 0; */
+ 	cec_dev->msg_idx = 0;
+@@ -3210,6 +3320,46 @@
+ 	return 0;
  }
  
 +static int cec_pm_notify(struct notifier_block *nb, unsigned long event,
@@ -237,23 +245,10 @@ gets its <Active Source> then (CEC 13.2).
 +	.notifier_call = cec_pm_notify,
 +};
 +
- static int aml_cec_pm_prepare(struct device *dev)
+ static void aml_cec_pm_complete(struct device *dev)
  {
- 	unsigned int i, j;
-@@ -3276,6 +3418,12 @@
- 		CEC_INFO("%s cec_dev is null\n", __func__);
- 		return 0;
- 	}
-+	/* pm_system_wakeup() has no effect before the programs are frozen: the
-+	 * kernel clears it then. Selections from before that count as well.
-+	 */
-+	WRITE_ONCE(cec_pm_prepared, true);
-+	if (READ_ONCE(cec_selected_in_transition))
-+		return -EBUSY;
- 	/*initial msg buffer*/
- 	/* cec_dev->wakeup_st = 0; */
- 	cec_dev->msg_idx = 0;
-@@ -3349,8 +3497,10 @@
+ 	if (IS_ERR_OR_NULL(cec_dev))
+@@ -3266,8 +3416,10 @@
  	cec_save_mail_box();
  	cec_dev->cec_info.power_status = CEC_PW_STANDBY;
  	cec_dev->cec_suspend = CEC_PW_STANDBY;

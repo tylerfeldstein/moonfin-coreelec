@@ -28,12 +28,13 @@
 // adapter is open (Kodi's activate_source 1); moonfin-run sets it for the first start after a boot only.
 //
 // Environment: MOONFIN_CEC=0 (off), MOONFIN_CEC_PORT (default: detected, else "AOCEC"), MOONFIN_CEC_NAME (OSD name,
-// default "CoreELEC", the name the TV already lists for this input), MOONFIN_CEC_PHYS (hex, for
-// example 2100: a fixed address in place of the detected one), MOONFIN_CEC_EDID (test only: the EDID text to read),
-// MOONFIN_CEC_SLEEP_WITH_TV=0 (stay awake when the TV goes off), MOONFIN_CEC_SLEEP_COMMAND (default "systemctl
-// suspend"), MOONFIN_CEC_ACTIVATE_ON_START=1 (take the TV at the start too), MOONFIN_CEC_WAKE_REASON (test only: the
-// file with the wake reason), MOONFIN_CEC_TEST=1 (enables the injectKey method; a sleep is over at once),
-// MOONFIN_CEC_LOG=1 (libcec's log to stderr).
+// default "CoreELEC", the name the TV already lists for this input), MOONFIN_CEC_PHYS (hex, for example 2100: a fixed
+// address in place of the detected one), MOONFIN_CEC_EDID (test only: the EDID text to read),
+// MOONFIN_CEC_SLEEP_WITH_TV=0 (stay awake when the TV goes off), MOONFIN_CEC_WAKE_BY_RECEIVER=1 (a receiver that is
+// switched to the box wakes it too), MOONFIN_CEC_SLEEP_COMMAND (default "systemctl suspend"),
+// MOONFIN_CEC_ACTIVATE_ON_START=1 (take the TV at the start too), MOONFIN_CEC_WAKE_REASON (test only: the file with the
+// wake reason), MOONFIN_CEC_WAKE_FILE (test only: the driver's file for the receiver setting), MOONFIN_CEC_TEST=1
+// (enables the injectKey method; a sleep is over at once), MOONFIN_CEC_LOG=1 (libcec's log to stderr).
 //
 // Channels: method "moonfin/cec": activateSource, standby, volumeUp, volumeDown, toggleMute, getState (JSON
 // string), injectKey {code, down} (test only: feeds a user control code into the same handler libcec's key callback
@@ -514,6 +515,22 @@ static uint16_t find_physical_address(void) {
     return (uint16_t) address;
 }
 
+static bool env_flag(const char *name, bool def) {
+    const char *v = getenv(name);
+    if (v == NULL || !*v) return def;
+    return strcmp(v, "0") != 0 && strcmp(v, "false") != 0 && strcmp(v, "no") != 0;
+}
+
+// The firmware also wakes the box when a receiver or switch reports that it points to it, whatever the TV shows. This tells
+// the driver to sleep on then (kernel/patches/common_drivers-0010). Without that patch there is no such file.
+static void let_only_the_tv_wake(bool tv_only) {
+    const char *path = getenv("MOONFIN_CEC_WAKE_FILE");
+    FILE *f = fopen(path != NULL && *path ? path : "/sys/class/aocec/wake_tv_only", "r+");
+    if (f == NULL) return;
+    fputs(tv_only ? "1" : "0", f);
+    fclose(f);
+}
+
 static bool open_adapter(struct cec_plugin *p) {
     libcec_clear_configuration(&p->config);
     p->config.clientVersion = LIBCEC_VERSION_CURRENT;
@@ -562,6 +579,7 @@ static bool open_adapter(struct cec_plugin *p) {
         p->conn = NULL;
         return false;
     }
+    let_only_the_tv_wake(!env_flag("MOONFIN_CEC_WAKE_BY_RECEIVER", false));
     cec_logical_addresses la = libcec_get_logical_addresses(p->conn);
     p->logical_address = la.primary;
     char json[256];
@@ -785,12 +803,6 @@ static void on_event_channel_call(void *userdata, const FlutterPlatformMessage *
         platch_respond_not_implemented(message->response_handle);
     }
     platch_free_obj(&obj);
-}
-
-static bool env_flag(const char *name, bool def) {
-    const char *v = getenv(name);
-    if (v == NULL || !*v) return def;
-    return strcmp(v, "0") != 0 && strcmp(v, "false") != 0 && strcmp(v, "no") != 0;
 }
 
 static enum plugin_init_result cec_init(struct flutterpi *flutterpi, void **userdata_out) {

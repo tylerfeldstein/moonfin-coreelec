@@ -43,6 +43,7 @@ ssh -t root@192.168.1.50 nano /storage/moonfin/moonfin.env
 |---|---|---|
 | `MOONFIN_CEC` | `1` | `0` turns HDMI-CEC off |
 | `MOONFIN_CEC_SLEEP_WITH_TV` | `1` | `0` keeps the box awake when the TV goes off |
+| `MOONFIN_CEC_WAKE_BY_RECEIVER` | `0` | `1` lets a receiver wake the box too: when you choose the box on it, and each time it turns on with that input. Without the [kernel fixes](kernel.md) it always does |
 | `MOONFIN_CEC_ACTIVATE_ON_START` | `0` | `1` turns the TV on and takes its input each time Moonfin starts |
 | `MOONFIN_CEC_NAME` | `CoreELEC` | The name the TV shows for this input |
 | `MOONFIN_CEC_PHYS` | read from the TV | The [HDMI address](remote-and-tv.md#the-hdmi-address) without dots, such as `2100` |

@@ -1,0 +1,19 @@
+HDMI-CEC: read the line on G12A, G12B and SM1
+
+By Portisch, from CoreELEC's common_drivers (0cd0aa43). It belongs to 0006, for
+boxes with these chips.
+---
+--- a/drivers/media/cec/hdmi_aocec_api.c
++++ b/drivers/media/cec/hdmi_aocec_api.c
+@@ -2700,6 +2700,11 @@
+ {
+ 	unsigned int reg;
+ 
++	/* GPIOH_3 on G12A, G12B and SM1 */
++	if (cec_dev->plat_data->line_reg == 1)
++		return (read_periphs(PREG_PAD_GPIO3_I) >>
++			cec_dev->plat_data->line_bit) & 0x1;
++
+ 	/* Not every device tree has the pad registers (mesont7c.dtsi). TM2 and
+ 	 * TXHD2 don't need them.
+ 	 */
