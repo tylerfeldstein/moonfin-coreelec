@@ -5,8 +5,8 @@
 **A Jellyfin client that starts in place of Kodi, on the TV box you already have.**<br>
 4K, Dolby Vision, HDR10+ and lossless sound go to your TV and receiver as they are in the file.
 
-[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a-coffee-ffdd00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/tylerfeldstein)
 [![Donate with Bitcoin](https://img.shields.io/badge/Donate-Bitcoin-f7931a?logo=bitcoin&logoColor=white)](https://tylerfeldstein.us/?tip=1)
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a-coffee-ffdd00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/tylerfeldstein)
 [![Hire me](https://img.shields.io/badge/hire-me-0a7ea4)](https://tylerfeldstein.us)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 [![Moonfin 3.2.0](https://img.shields.io/badge/Moonfin-3.2.0-7b5ea7)](https://github.com/Moonfin-Client/Moonfin-Core)
