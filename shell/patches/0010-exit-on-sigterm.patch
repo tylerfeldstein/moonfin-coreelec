@@ -1,36 +1,31 @@
-Moonfin shell patch 0010: SIGTERM and SIGINT end flutter-pi's event loop instead of killing it, so the
-plugins are deinitialized: the player plugin destroys the player, which puts back the display mode, the Dolby
-Vision properties and the sysfs values it changed, and the CEC plugin closes the adapter.
+SIGTERM and SIGINT end the event loop, so the plugins are deinitialized.
+
+The player plugin then puts back the display mode, the Dolby Vision properties and the sysfs values it changed, and the
+CEC plugin closes the adapter.
+Sent to flutter-pi: https://github.com/ardera/flutter-pi/pull/551
 
 diff --git a/src/flutter-pi.c b/src/flutter-pi.c
-index 5957f74..3dbab0e 100644
+index e1246b7..205f991 100644
 --- a/src/flutter-pi.c
 +++ b/src/flutter-pi.c
-@@ -20,6 +20,7 @@
- #include <dlfcn.h>
- #include <fcntl.h>
- #include <pthread.h>
-+#include <signal.h>
- #include <sys/mman.h>
- #include <sys/stat.h>
- #include <sys/types.h>
-@@ -278,6 +279,8 @@ struct device_id_and_fd {
- /// TODO: Remove this
- struct flutterpi *flutterpi;
- 
-+static int on_exit_signal(sd_event_source *s, const struct signalfd_siginfo *si, void *userdata);
-+
- static bool runs_platform_tasks_on_current_thread(void *userdata);
- 
- /*********************
-@@ -1582,6 +1585,14 @@ fail_deinitialize_engine:
+@@ -1577,6 +1577,24 @@ fail_deinitialize_engine:
      return ok;
  }
  
-+static int on_exit_signal(sd_event_source *s, const struct signalfd_siginfo *si, void *userdata) {
++static int on_exit_signal(sd_event_source *s, const struct signalfd_siginfo *info, void *userdata) {
++    sigset_t signals;
++
++    ASSERT_NOT_NULL(userdata);
 +    (void) s;
-+    LOG_DEBUG_UNPREFIXED("flutter-pi: signal %u, exiting\n", si->ssi_signo);
-+    fprintf(stderr, "flutter-pi: signal %u, shutting down\n", si->ssi_signo);
++
++    LOG_DEBUG("Got signal %" PRIu32 ", exiting.\n", info->ssi_signo);
++
++    // If shutting down takes too long, a second signal ends the process at once.
++    sigemptyset(&signals);
++    sigaddset(&signals, SIGTERM);
++    sigaddset(&signals, SIGINT);
++    pthread_sigmask(SIG_UNBLOCK, &signals, NULL);
++
 +    flutterpi_schedule_exit(userdata);
 +    return 0;
 +}
@@ -38,30 +33,36 @@ index 5957f74..3dbab0e 100644
  void flutterpi_schedule_exit(struct flutterpi *flutterpi) {
      int ok;
  
-@@ -2757,6 +2768,12 @@ struct flutterpi *flutterpi_new_from_args(int argc, char **argv) {
-     fpi->event_loop_thread = pthread_self();
-     fpi->wakeup_event_loop_fd = wakeup_fd;
-     fpi->event_loop = event_loop;
+@@ -2761,6 +2779,17 @@ struct flutterpi *flutterpi_new_from_args(int argc, char **argv) {
+     fpi->plugin_registry = plugin_registry;
+     fpi->texture_registry = texture_registry;
+     fpi->libseat = libseat;
 +
-+    // Moonfin: SIGTERM (systemd stop) and SIGINT end the event loop, so the plugins are deinitialized and the player
-+    // plugin can put back every display, Dolby Vision and sysfs value it changed (maml_destroy). Upstream has no
-+    // handler and is killed outright. flutterpi_app_main blocks both signals before any thread starts.
-+    sd_event_add_signal(event_loop, NULL, SIGTERM, on_exit_signal, fpi);
-+    sd_event_add_signal(event_loop, NULL, SIGINT, on_exit_signal, fpi);
-     fpi->locales = locales;
-     fpi->tracer = tracer;
-     fpi->compositor = compositor;
-@@ -2895,6 +2912,14 @@ int flutterpi_app_main(int argc, char **argv) {
++    // Leave the event loop on SIGTERM and SIGINT, so plugins are deinitialized and the engine is shut down.
++    // Both signals are blocked in flutterpi_app_main.
++    ok = sd_event_add_signal(event_loop, NULL, SIGTERM, on_exit_signal, fpi);
++    if (ok >= 0) {
++        ok = sd_event_add_signal(event_loop, NULL, SIGINT, on_exit_signal, fpi);
++    }
++    if (ok < 0) {
++        LOG_ERROR("Could not listen for SIGTERM and SIGINT. sd_event_add_signal: %s\n", strerror(-ok));
++    }
++
+     return fpi;
+ 
+ fail_destroy_texture_registry:
+@@ -2880,8 +2909,15 @@ void flutterpi_destroy(struct flutterpi *flutterpi) {
+ 
+ int flutterpi_app_main(int argc, char **argv) {
      struct flutterpi *flutterpi;
++    sigset_t signals;
      int ok;
  
-+    // Moonfin: blocked here, before any thread exists, so every thread inherits the mask and the event loop's
-+    // signalfd (sd_event_add_signal) receives them.
-+    sigset_t exit_signals;
-+    sigemptyset(&exit_signals);
-+    sigaddset(&exit_signals, SIGTERM);
-+    sigaddset(&exit_signals, SIGINT);
-+    pthread_sigmask(SIG_BLOCK, &exit_signals, NULL);
++    // Block these before the first thread is started, so all threads inherit it and only the event loop gets them.
++    sigemptyset(&signals);
++    sigaddset(&signals, SIGTERM);
++    sigaddset(&signals, SIGINT);
++    pthread_sigmask(SIG_BLOCK, &signals, NULL);
 +
  #ifdef ENABLE_MTRACE
      mtrace();

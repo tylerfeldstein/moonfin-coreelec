@@ -11,9 +11,11 @@ A <Routing Change> by the TV itself counts too: it comes directly before
 messages of a switch or receiver don't count, they only tell which way it points.
 If the TV or another device became the active source in the meantime, nothing is
 sent.
+
+Sent to libcec: https://github.com/Pulse-Eight/libcec/pull/781
 ---
 diff --git a/src/libcec/CECProcessor.cpp b/src/libcec/CECProcessor.cpp
-index 48a0c70..196b1da 100644
+index 48a0c70..1dcab91 100644
 --- a/src/libcec/CECProcessor.cpp
 +++ b/src/libcec/CECProcessor.cpp
 @@ -91,6 +91,7 @@ CCECProcessor::CCECProcessor(CLibCEC *libcec) :
@@ -45,7 +47,7 @@ index 48a0c70..196b1da 100644
  cec_adapter_type CCECProcessor::GetAdapterType(void) const
  {
    return m_communication ? m_communication->GetAdapterType() : ADAPTERTYPE_UNKNOWN;
-@@ -992,6 +1000,20 @@ bool CCECProcessor::RegisterClient(CECClientPtr client)
+@@ -992,6 +1000,21 @@ bool CCECProcessor::RegisterClient(CECClientPtr client)
    // report our OSD name to the TV, since some TVs don't request it
    client->GetPrimaryDevice()->TransmitOSDName(CECDEVICE_TV, false);
  
@@ -62,6 +64,7 @@ index 48a0c70..196b1da 100644
 +    primary->MarkAsActiveSource();
 +    primary->TransmitActiveSource(true);
 +  }
++  SetSelectedPath(CEC_INVALID_PHYSICAL_ADDRESS);
 +
    // request the power status of the TV
    tv->RequestPowerStatus(sourceAddress, true, true);
@@ -93,7 +96,7 @@ index 08bd8f9..3b9df45 100644
        CCECDeviceMap *                             m_busDevices;
        std::map<cec_logical_address, CECClientPtr> m_clients;
 diff --git a/src/libcec/implementations/CECCommandHandler.cpp b/src/libcec/implementations/CECCommandHandler.cpp
-index e48d5e7..12dd277 100644
+index e48d5e7..9df9a54 100644
 --- a/src/libcec/implementations/CECCommandHandler.cpp
 +++ b/src/libcec/implementations/CECCommandHandler.cpp
 @@ -216,6 +216,7 @@ int CCECCommandHandler::HandleActiveSource(const cec_command &command)
@@ -113,11 +116,12 @@ index e48d5e7..12dd277 100644
        device->SetActiveRoute(iNewAddress);
        return COMMAND_HANDLED;
      }
-@@ -654,6 +657,7 @@ int CCECCommandHandler::HandleSetStreamPath(const cec_command &command)
-   {
-     uint16_t iStreamAddress = ((uint16_t)command.parameters[0] << 8) | ((uint16_t)command.parameters[1]);
+@@ -656,6 +659,8 @@ int CCECCommandHandler::HandleSetStreamPath(const cec_command &command)
      LIB_CEC->AddLog(CEC_LOG_DEBUG, ">> %s (%x) sets stream path to physical address %04x", ToString(command.initiator), command.initiator, iStreamAddress);
-+    m_processor->SetSelectedPath(iStreamAddress);
  
      CCECBusDevice *device = GetDeviceByPhysicalAddress(iStreamAddress);
++    /* without a client there is nobody to answer yet, so RegisterClient() does it */
++    m_processor->SetSelectedPath(device && device->IsHandledByLibCEC() ? CEC_INVALID_PHYSICAL_ADDRESS : iStreamAddress);
      if (device && device->IsHandledByLibCEC())
+     {
+       /* the TV selected one of our devices and waits for <Active Source>. it is on and has

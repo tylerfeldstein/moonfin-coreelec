@@ -1,27 +1,26 @@
-Moonfin shell patch 0006: add the connector's CRTC_ID to an atomic commit only when it changes
-or the mode is set. Upstream adds it to every commit, so the meson HDMI driver re-checks the connector and logs
-meson_encoder_vrr_change plus four meson_hdmitx_decide_color_attr lines per frame.
+Only add the connector to an atomic commit when something about it changes.
+
+With the connector in every commit, the meson HDMI driver checks it again for each frame and logs about 300 lines per
+second at 60 Hz.
+Sent to flutter-pi: https://github.com/ardera/flutter-pi/pull/550
 
 diff --git a/src/modesetting.c b/src/modesetting.c
-index 0aabaf8..478e479 100644
+index 4d3dc9c..da3377c 100644
 --- a/src/modesetting.c
 +++ b/src/modesetting.c
-@@ -2983,8 +2983,12 @@ kms_req_commit_locked(struct kms_req *req, bool blocking, kms_scanout_cb_t scano
+@@ -2969,8 +2969,9 @@ kms_req_commit_locked(struct kms_req *req, bool blocking, kms_scanout_cb_t scano
              }
          }
  
 -        if (builder->connector != NULL) {
 -            // add the CRTC_ID property if that was explicitly set
-+        // Moonfin: add the connector's CRTC_ID only when it changes or the mode is set. Upstream adds it to every
-+        // commit (window.c never clears should_apply_mode), which puts the connector into every atomic state: the
-+        // meson HDMI driver then re-runs its connector check per frame and logs meson_encoder_vrr_change and four
-+        // meson_hdmitx_decide_color_attr lines each time (about 300 lines per second at 60 Hz).
-+        if (builder->connector != NULL &&
-+            (update_mode || builder->connector->committed_state.crtc_id != builder->crtc->id)) {
++        // Only connect the connector to the CRTC when that changes, or with a new mode. Otherwise every frame has the
++        // connector in its atomic state, and the driver has to check it again each time.
++        if (builder->connector != NULL && (update_mode || builder->connector->committed_state.crtc_id != builder->crtc->id)) {
              drmModeAtomicAddProperty(builder->req, builder->connector->id, builder->connector->ids.crtc_id, builder->crtc->id);
          }
  
-@@ -3057,7 +3061,9 @@ kms_req_commit_locked(struct kms_req *req, bool blocking, kms_scanout_cb_t scano
+@@ -3043,7 +3044,9 @@ kms_req_commit_locked(struct kms_req *req, bool blocking, kms_scanout_cb_t scano
      }
  
      // update struct drm_connector.committed_state

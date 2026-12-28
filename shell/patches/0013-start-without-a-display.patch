@@ -3,12 +3,15 @@ Start without a display, like Kodi does.
 flutter-pi refused to start while no sink was connected ("doesn't have a display connected"), so with the TV and
 receiver in standby Moonfin could not run, HDMI-CEC stayed closed and the remote's power key could wake nothing.
 - flutter-pi.c: a DRM device with no connected connector is used anyway.
-- window.c: no connected connector: the first one, and with 3840x2160@60 asked for its CEA-861 timing (VIC 97)
-  named 2160p60hz, not the placeholder mode the driver lists while no sink is there (dummy_l, 1920x1080). The first commits fail while the sink is gone; patch 0012 sets the mode once it is there.
+- window.c: with no connected connector, take the first one, and with 3840x2160@60 asked for the timing of that mode,
+  not the placeholder that the driver lists while no sink is there. The first commits fail while the sink is gone.
+  Once it is there, its own entry for the mode is used and patch 0012 sets it.
 
+diff --git a/src/flutter-pi.c b/src/flutter-pi.c
+index 5d06766..51c7e8b 100644
 --- a/src/flutter-pi.c
 +++ b/src/flutter-pi.c
-@@ -2278,6 +2278,16 @@
+@@ -2301,6 +2301,16 @@ static struct drmdev *find_drmdev(struct libseat *libseat) {
                  goto found_connected_connector;
              }
          }
@@ -25,28 +28,63 @@ receiver in standby Moonfin could not run, HDMI-CEC stayed closed and the remote
          LOG_ERROR("Device \"%s\" doesn't have a display connected. Skipping.\n", device->nodes[DRM_NODE_PRIMARY]);
          drmdev_unref(drmdev);
          continue;
+diff --git a/src/window.c b/src/window.c
+index 39f2700..92aa6b3 100644
 --- a/src/window.c
 +++ b/src/window.c
-@@ -776,6 +776,26 @@
+@@ -755,6 +755,39 @@ static void cursor_buffer_unref_with_locked_drmdev(void *userdata) {
+     }
+ }
+ 
++/// Moonfin: 3840x2160@60 (CEA-861 VIC 97) under the meson driver's name for it, used while no display is connected. The
++/// connector then only lists a placeholder ("dummy_l", 1920x1080).
++static drmModeModeInfo no_display_mode = {
++    .clock = 594000, .hdisplay = 3840, .hsync_start = 4016, .hsync_end = 4104, .htotal = 4400,
++    .vdisplay = 2160, .vsync_start = 2168, .vsync_end = 2178, .vtotal = 2250, .vrefresh = 60,
++    .flags = DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_PVSYNC, .type = DRM_MODE_TYPE_DRIVER, .name = "2160p60hz",
++};
++static bool uses_no_display_mode = false;
++
++/// Moonfin: once a display is connected, take its own entry for the same size and refresh rate. The meson driver finds
++/// its output mode by the name of the mode.
++static void replace_no_display_mode(struct drmdev *drmdev, struct drm_connector *connector) {
++    drmModeConnector *conn;
++
++    conn = drmModeGetConnector(drmdev_get_fd(drmdev), connector->id);
++    if (conn == NULL) {
++        return;
++    }
++
++    for (int i = 0; conn->connection == DRM_MODE_CONNECTED && i < conn->count_modes; i++) {
++        drmModeModeInfo *mode = conn->modes + i;
++
++        if (mode->hdisplay == no_display_mode.hdisplay && mode->vdisplay == no_display_mode.vdisplay &&
++            mode->vrefresh == no_display_mode.vrefresh && !(mode->flags & DRM_MODE_FLAG_INTERLACE)) {
++            no_display_mode = *mode;
++            uses_no_display_mode = false;
++            break;
++        }
++    }
++
++    drmModeFreeConnector(conn);
++}
++
+ static int select_mode(
+     struct drmdev *drmdev,
+     struct drm_connector **connector_out,
+@@ -776,6 +809,19 @@ static int select_mode(
          }
      }
  
-+    // Moonfin: no display connected yet (TV and receiver in standby): use the first connector, and with
-+    // 3840x2160@60 asked for, its CEA-861 timing (VIC 97) under the meson driver's name for it. The connector's own
-+    // list then holds only a placeholder ("dummy_l", 1920x1080). Patch 0012 swaps in the driver's entry once a
-+    // sink is there.
-+    static drmModeModeInfo uhd60 = {
-+        .clock = 594000, .hdisplay = 3840, .hsync_start = 4016, .hsync_end = 4104, .htotal = 4400,
-+        .vdisplay = 2160, .vsync_start = 2168, .vsync_end = 2178, .vtotal = 2250, .vrefresh = 60,
-+        .flags = DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_PVSYNC, .type = DRM_MODE_TYPE_DRIVER, .name = "2160p60hz",
-+    };
++    // Moonfin: no display connected yet (TV and receiver in standby).
 +    if (connector == NULL) {
 +        for_each_connector_in_drmdev(drmdev, connector) {
 +            break;
 +        }
 +        if (connector != NULL && desired_videomode != NULL && streq(desired_videomode, "3840x2160@60")) {
 +            LOG_ERROR("No display connected yet: using 3840x2160@60 until one is.\n");
-+            mode = &uhd60;
++            mode = &no_display_mode;
++            uses_no_display_mode = true;
 +            goto have_mode;
 +        }
 +    }
@@ -54,7 +92,7 @@ receiver in standby Moonfin could not run, HDMI-CEC stayed closed and the remote
      if (connector == NULL) {
          LOG_ERROR("Could not find a connected connector!\n");
          return EINVAL;
-@@ -843,6 +863,7 @@
+@@ -843,6 +889,7 @@ static int select_mode(
          }
      }
  
@@ -62,3 +100,14 @@ receiver in standby Moonfin could not run, HDMI-CEC stayed closed and the remote
      ASSERT_NOT_NULL(mode);
  
      // Find the encoder that's linked to the connector right now
+@@ -1223,6 +1270,10 @@ static int kms_window_push_composition_locked(struct window *window, struct fl_l
+         goto fail_unref_builder;
+     }
+ 
++    if (uses_no_display_mode) {
++        replace_no_display_mode(window->kms.drmdev, window->kms.connector);
++    }
++
+     // We only set the mode once, at the first atomic request.
+     if (window->kms.should_apply_mode) {
+         ok = kms_req_builder_set_connector(builder, window->kms.connector->id);
