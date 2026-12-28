@@ -344,21 +344,25 @@ scm2ejm wrote one of the [kernel fixes](docs/kernel.md). [dangerouslaser](https:
 | **Jellyfin** | [Contribute](https://jellyfin.org/contribute/), with code, translations or money |
 | **CoreELEC** | They don't take donations: "We are doing this for fun not for profit." Help on [their forum](https://discourse.coreelec.org), or test a release and report what you find |
 
-Still have some change left? Then this is my part. It's free, and it stays that way. My bank account is open source too: anyone can look, and there's not much to see. If this earned a place on your TV, buy me a coffee, or toss a few sats my way. It keeps me fed, and it keeps me tinkering until someone hires me.
+Still have some change left? Then this is my part. It's free, and it stays that way. My bank account is open source too: anyone can look, and there's not much to see. If this earned a place on your TV, toss a few sats my way. It keeps me fed, and it keeps me tinkering until someone hires me.
 
 Better yet, hire me. My TV box has steady work; I'd like some too. I taught a TV box to run an app that was never made for it, down to the kernel, for fun, so imagine what I'd do for a salary: [tylerfeldstein.us](https://tylerfeldstein.us).
 
 <table>
   <tr>
-    <td align="center" valign="top" width="50%">
-      <a href="https://buymeacoffee.com/tylerfeldstein"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" height="50"></a><br>
-      <b>By card</b><br>
-      <sub>No account needed</sub>
+    <td align="center" width="200">
+      <a href="https://tylerfeldstein.us/?tip=1"><picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/coin-still.png">
+        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/coin-dark.gif">
+        <img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/coin-light.gif" width="150" alt="A gold Bitcoin that turns">
+      </picture></a>
     </td>
-    <td align="center" valign="top" width="50%">
-      <a href="https://tylerfeldstein.us/?tip=1"><img src=".github/donate-bitcoin.svg" alt="Donate Bitcoin" height="50"></a><br>
-      <b>With Bitcoin</b><br>
-      <sub>Anonymous. Any wallet or exchange, Coinbase included</sub>
+    <td>
+      <b>Bitcoin is my favorite.</b><br>
+      Pick an amount and pay from any wallet or exchange app.<br><br>
+      <a href="https://tylerfeldstein.us/?tip=1"><img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/button.png" height="44" alt="Donate Bitcoin"></a><br><br>
+      Rather use a card or PayPal?<br><br>
+      <a href="https://buymeacoffee.com/tylerfeldstein"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" height="38" alt="Buy me a coffee"></a>
     </td>
   </tr>
 </table>
