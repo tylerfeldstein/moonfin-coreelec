@@ -308,6 +308,10 @@ ssh root@192.168.1.50 rm -r /storage/moonfin/data
 - The volume buttons control the TV or receiver over HDMI-CEC. Moonfin has no volume of its own here.
 - Downloads for watching offline are untested.
 
+## Contributing
+
+Problems, reports from other boxes, and code are all welcome. [Contributing](CONTRIBUTING.md) shows how, and everybody who takes part follows the [Code of Conduct](CODE_OF_CONDUCT.md). [Accessibility](ACCESSIBILITY.md) says what there is for people who see, hear or press buttons differently. If you've found a security problem, please [report it privately](SECURITY.md) and not in an issue.
+
 ## Credits
 
 Most of what you see and hear is the work of other people. This repository is the part in between.

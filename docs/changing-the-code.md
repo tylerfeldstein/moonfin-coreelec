@@ -84,6 +84,6 @@ git -C ../moonfin-work format-patch --zero-commit --no-signature -o "$PWD/app/pa
 
 ## Sending a change
 
-Pull requests are welcome. Say which box, CoreELEC version, TV and receiver you tried it with. Please leave out anything that belongs to Dolby, Amlogic or Arm, and don't link to it.
+Pull requests are welcome, and [Contributing](../CONTRIBUTING.md) goes through one from start to finish. Say which box, CoreELEC version, TV and receiver you tried it with. Please leave out anything that belongs to Dolby, Amlogic or Arm, and don't link to it.
 
 Changes that are useful to every Moonfin user belong in [Moonfin](https://github.com/Moonfin-Client/Moonfin-Core), and driver fixes at [CoreELEC](https://github.com/CoreELEC).

@@ -1,0 +1,40 @@
+name: Something doesn't work
+description: Building, installing, picture, sound, the remote, sleep and wake, or the settings page
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Troubleshooting](https://github.com/tylerfeldstein/moonfin-coreelec/blob/main/docs/troubleshooting.md) is sorted by what you see, so have a look there first.
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, what did you expect, and what happened?
+      description: For a film, say which picture and sound format it has.
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: What `./moonfin check` prints
+      description: It names the box and the CoreELEC version. If you can't run it, write those two here.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: From the last line of `./moonfin install`. Leave it empty if the build or the install is what doesn't work.
+      placeholder: Moonfin 3.2.0, release b6587bc38387
+  - type: input
+    id: devices
+    attributes:
+      label: TV and receiver
+      description: And how the box is connected to them.
+      placeholder: LG C3, Denon X1700H, the box in the receiver
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: "The part where it went wrong, from `./moonfin log`, or the last lines of the build. Read it before you post it: it can contain titles from your library and the address of your server."
+      render: text

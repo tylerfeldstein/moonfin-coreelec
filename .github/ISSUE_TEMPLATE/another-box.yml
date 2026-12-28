@@ -1,0 +1,34 @@
+name: I tried it on another box
+description: Another Amlogic box, whether it worked or not
+title: "Box: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This was made on a Ugoos AM9 Pro. Others with the Amlogic S905X5 may work, and what you found out helps the next person who has one.
+  - type: input
+    id: box
+    attributes:
+      label: Box and its chip
+      placeholder: Ugoos AM9 Pro, S905X5
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: What `./moonfin check` prints
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: works
+    attributes:
+      label: How far does it get?
+      options: [The check finds a problem, It doesn't build, It builds but doesn't install, It installs but the TV stays black, Moonfin shows but films don't play, It works]
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: What works, and what doesn't
+      description: For example 4K, Dolby Vision, sound to a receiver, the remote, sleep and wake.
