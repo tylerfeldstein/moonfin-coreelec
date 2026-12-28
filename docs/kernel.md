@@ -26,7 +26,7 @@ I found a few faults in CoreELEC's kernel and drivers while testing, and sent th
 
 The first four are still needed with the nightly this repository uses, 20261224. A later nightly with CoreELEC's own fixes shouldn't need them, but I haven't tried one yet.
 
-[Remote, TV and receiver](remote-and-tv.md#sleep-and-wake) has the story behind the last five.
+[Remote, TV and receiver](remote-and-tv.md#sleep-and-wake) has the story behind the HDMI-CEC fixes.
 
 <details>
 <summary><b>More about the Bluetooth fixes</b></summary>

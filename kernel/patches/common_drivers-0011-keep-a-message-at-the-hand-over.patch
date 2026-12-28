@@ -8,7 +8,7 @@ it before the reset.
 ---
 --- a/drivers/media/cec/hdmi_ao_cec.c
 +++ b/drivers/media/cec/hdmi_ao_cec.c
-@@ -3449,6 +3449,23 @@
+@@ -3481,6 +3481,23 @@
  	CEC_ERR("%s\n", __func__);
  }
  
@@ -32,7 +32,7 @@ it before the reset.
  static int aml_cec_suspend_noirq(struct device *dev)
  {
  	int ret = 0;
-@@ -3467,6 +3484,7 @@
+@@ -3499,6 +3516,7 @@
  		/* uboot use logic addr saved in AO_DEBUG_REG1
  		 * or transferred by mailbox
  		 */
@@ -40,7 +40,7 @@ it before the reset.
  		if (cec_dev->cec_num > ENABLE_ONE_CEC)
  			cec_clear_all_logical_addr(CEC_B);
  		else
-@@ -3618,6 +3636,7 @@
+@@ -3664,6 +3682,7 @@
  			cec_store_msg_to_buff(cec_dev->cec_wk_as_msg[0],
  					      &cec_dev->cec_wk_as_msg[1]);
  	}

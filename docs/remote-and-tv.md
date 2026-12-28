@@ -96,6 +96,8 @@ A fifth one was there with CoreELEC's own driver too. Going to sleep takes a few
 
 The sixth was found by Portisch of CoreELEC, who tried the fix for the first one. The firmware and the kernel take turns with the HDMI-CEC chip, and each set it up from the beginning. What the TV said just then was thrown away, although the chip had received it. If you turned the TV off in that moment, the box stayed on. The driver now reads the message first: [common_drivers-0011](../kernel/patches/common_drivers-0011-keep-a-message-at-the-hand-over.patch). About 0.2 seconds are left in which the firmware starts and nobody listens.
 
+The seventh was a mistake of mine in the fix for the first one, and Portisch found it as well. After a report from a receiver the box listens for three seconds, in case the TV wants it. It only listened for the TV. If you pressed the power key on the TV's remote in that time, the box slept on, and the key press waited until the next wake and switched the box off again then. Now the key wakes the box in those three seconds too, and is used up by that.
+
 What the box does now, message by message. The last column is the section of the HDMI-CEC specification, which is Supplement 1 of the HDMI specification 1.3:
 
 | Message | The box | Section |
@@ -103,7 +105,7 @@ What the box does now, message by message. The last column is the section of the
 | You use the box's remote or button | Sends Image View On and Active Source: the TV turns on and shows it | CEC 13.1, One Touch Play |
 | The TV sends Set Stream Path for the box | Wakes up if it sleeps, stays awake if it is just going to sleep, and answers with Active Source, once | CEC 13.2 |
 | The TV sends Request Active Source | Answers with Active Source if it is the one being shown | CEC 13.2 |
-| A receiver sends Routing Change or Routing Information | Doesn't answer, and sleeps on, unless you [let the receiver wake it](#let-the-receiver-wake-the-box). It listens for three seconds first, because the TV sends Set Stream Path if it wants the box. If the route leads away from the box, it knows that it isn't shown any more | CEC 13.2 |
+| A receiver sends Routing Change or Routing Information | Doesn't answer, and sleeps on, unless you [let the receiver wake it](#let-the-receiver-wake-the-box). It listens for three seconds first, because the TV sends Set Stream Path if it wants the box, and wakes up for that or for the power key. If the route leads away from the box, it knows that it isn't shown any more | CEC 13.2 |
 | The TV or another player sends Active Source | Doesn't answer, and knows that it isn't shown any more | CEC 13.2 |
 | Anybody asks for its power status, address or maker | Tells the truth, also while it sleeps | CEC 13.5, 13.8 and 13.13 |
 | It wants to send something itself | Waits until no other device is sending | CEC 9 |
