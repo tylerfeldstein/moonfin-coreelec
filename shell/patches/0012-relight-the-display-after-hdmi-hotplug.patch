@@ -5,6 +5,7 @@ logged two lines per frame, which pushed everything else out of the journal. Now
 CoreELEC's kernel turns the display on again itself when the sink comes back. If it is still off then, the next frame
 sets the mode again, and a hotplug event asks for new frames, so a still screen gets one too. In a test on 28 December
 2026 (receiver to another input and back, and a start without a display) the kernel did it each time.
+The log lines are reported to flutter-pi: https://github.com/ardera/flutter-pi/issues/552
 
 diff --git a/src/flutter-pi.c b/src/flutter-pi.c
 index cd907e9..5d06766 100644

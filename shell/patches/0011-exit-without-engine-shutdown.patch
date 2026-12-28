@@ -3,7 +3,7 @@ End the process once the plugins are deinitialized, without shutting the Dart en
 The shutdown aborted in 3 of 5 stops ("GetFfiCallbackMetadata called after shutdown"), and systemd saw a crash. It is a
 fault in Dart: when the main isolate ends, the isolate of Moonfin's database closes the database, SQLite calls back into
 Dart while it closes, and Dart::Cleanup() no longer allows that although it still waits for this isolate. SQLite is made
-for a process that ends without closing its files.
+for a process that ends without closing its files. Reported to Dart: https://github.com/dart-lang/sdk/issues/65348
 
 --- a/src/flutter-pi.c
 +++ b/src/flutter-pi.c
