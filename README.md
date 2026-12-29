@@ -5,7 +5,7 @@
 **A Jellyfin client that starts in place of Kodi, on the TV box you already have.**<br>
 4K, Dolby Vision, HDR10+ and lossless sound go to your TV and receiver as they are in the file.
 
-[![Donate with Bitcoin](https://img.shields.io/badge/Donate-Bitcoin-f7931a?logo=bitcoin&logoColor=white)](https://tylerfeldstein.us/?tip=1)
+[![Donate with Bitcoin, Zcash or Monero](https://img.shields.io/badge/Donate-Bitcoin%20%C2%B7%20Zcash%20%C2%B7%20Monero-f7931a?logo=bitcoin&logoColor=white)](https://tylerfeldstein.us/?tip=1)
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a-coffee-ffdd00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/tylerfeldstein)
 [![Hire me](https://img.shields.io/badge/hire-me-0a7ea4)](https://tylerfeldstein.us)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
@@ -350,18 +350,34 @@ Better yet, hire me. My TV box has steady work; I'd like some too. I taught a TV
 
 <table>
   <tr>
-    <td align="center" width="34%">
-      <a href="https://tylerfeldstein.us/?tip=1"><picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/coin-still.png">
-        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/coin-dark.gif">
-        <img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/coin-light.gif" width="150" alt="A gold Bitcoin that turns">
-      </picture></a>
+    <td align="center" width="33%">
+      <a href="https://tylerfeldstein.us/?tip=bitcoin"><picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/bitcoin.png">
+        <img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/bitcoin.webp" width="130" alt="A gold Bitcoin that turns">
+      </picture></a><br>
+      <a href="https://tylerfeldstein.us/?tip=bitcoin"><img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/bitcoin-button.png" width="130" alt="Donate Bitcoin"></a><br>
+      <sub>My favorite</sub>
     </td>
-    <td>
-      <b>Bitcoin is my favorite.</b><br>
-      Pick an amount and pay from any wallet or exchange app.<br><br>
-      <a href="https://tylerfeldstein.us/?tip=1"><img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/button.png" height="44" alt="Donate Bitcoin"></a><br><br>
-      Rather use a card or PayPal?<br><br>
+    <td align="center" width="33%">
+      <a href="https://tylerfeldstein.us/?tip=zcash"><picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/zcash.png">
+        <img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/zcash.webp" width="130" alt="A black and gold Zcash coin that turns">
+      </picture></a><br>
+      <a href="https://tylerfeldstein.us/?tip=zcash"><img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/zcash-button.png" width="130" alt="Donate Zcash"></a><br>
+      <sub>Shielded</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="https://tylerfeldstein.us/?tip=monero"><picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/monero.png">
+        <img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/monero.webp" width="130" alt="A copper and silver Monero coin that turns">
+      </picture></a><br>
+      <a href="https://tylerfeldstein.us/?tip=monero"><img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/monero-button.png" width="130" alt="Donate Monero"></a><br>
+      <sub>Private</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="3">
+      Pick a coin to get its address and QR code. Rather use a card or PayPal?<br><br>
       <a href="https://buymeacoffee.com/tylerfeldstein"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" height="38" alt="Buy me a coffee"></a>
     </td>
   </tr>
