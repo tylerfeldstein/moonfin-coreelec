@@ -98,6 +98,8 @@ The sixth was found by Portisch of CoreELEC, who tried the fix for the first one
 
 The seventh was a mistake of mine in the fix for the first one, and Portisch found it as well. After a report from a receiver the box listens for three seconds, in case the TV wants it. It only listened for the TV. If you pressed the power key on the TV's remote in that time, the box slept on, and the key press waited until the next wake and switched the box off again then. Now the key wakes the box in those three seconds too, and is used up by that.
 
+The eighth was in the volume. If you chose the box on the TV while the receiver was already on, the volume buttons did nothing. libcec sends them to the receiver only if it knows of one, and it knew of one only after the receiver had sent something. Until then they went to the TV, and an LG TV refuses them. Now libcec asks whether there is a receiver, and without one the buttons still go to the TV: [libcec](../shell/libcec/patches/0003-look-for-the-audio-system.patch).
+
 What the box does now, message by message. The last column is the section of the HDMI-CEC specification, which is Supplement 1 of the HDMI specification 1.3:
 
 | Message | The box | Section |

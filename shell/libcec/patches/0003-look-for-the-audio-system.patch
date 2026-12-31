@@ -1,0 +1,101 @@
+Look for the audio system before the volume goes to the TV
+
+libcec sends the volume keys to the audio system if it knows of one, and to the
+TV if not. It only knows of one after that has sent a message: nothing polls it.
+If the TV wakes this device while the receiver is already on, the receiver has
+nothing to say. The keys then went to the TV, which doesn't have to take them
+(an LG TV doesn't), until the receiver happened to send something. Mute did
+nothing at all.
+
+Poll the audio system when the volume is to be changed or read and it isn't
+known to be there. The result is kept once it has answered.
+---
+--- a/src/libcec/CECClient.cpp
++++ b/src/libcec/CECClient.cpp
+@@ -820,7 +820,7 @@
+   if (primary == CECDEVICE_UNKNOWN)
+     return (uint8_t)CEC_AUDIO_VOLUME_STATUS_UNKNOWN;
+ 
+-  if (!audio || !audio->IsPresent())
++  if (!audio || !audio->IsFound())
+   {
+     CCECTV* tv(m_processor->GetTV());
+     tv->TransmitVolumeUp(primary, bSendRelease);
+@@ -840,7 +840,7 @@
+   if (primary == CECDEVICE_UNKNOWN)
+     return (uint8_t)CEC_AUDIO_VOLUME_STATUS_UNKNOWN;
+ 
+-  if (!audio || !audio->IsPresent())
++  if (!audio || !audio->IsFound())
+   {
+     CCECTV* tv(m_processor->GetTV());
+     tv->TransmitVolumeDown(primary, bSendRelease);
+@@ -860,7 +860,7 @@
+   if (primary == CECDEVICE_UNKNOWN)
+     return (uint8_t)CEC_AUDIO_VOLUME_STATUS_UNKNOWN;
+ 
+-  if (!audio || !audio->IsPresent())
++  if (!audio || !audio->IsFound())
+   {
+     CCECTV* tv(m_processor->GetTV());
+     tv->TransmitMuteAudio(primary);
+@@ -878,7 +878,7 @@
+   CCECBusDevice *device = GetPrimaryDevice();
+   CCECAudioSystem *audio = m_processor->GetAudioSystem();
+ 
+-  return device && audio && audio->IsPresent() ?
++  return device && audio && audio->IsFound() ?
+       audio->MuteAudio(device->GetLogicalAddress()) :
+       (uint8_t)CEC_AUDIO_VOLUME_STATUS_UNKNOWN;
+ }
+@@ -887,7 +887,7 @@
+ {
+   CCECBusDevice *device = GetPrimaryDevice();
+   CCECAudioSystem *audio = m_processor->GetAudioSystem();
+-  uint8_t iStatus = device && audio && audio->IsPresent() ? audio->GetAudioStatus(device->GetLogicalAddress()) : (uint8_t)CEC_AUDIO_VOLUME_STATUS_UNKNOWN;
++  uint8_t iStatus = device && audio && audio->IsFound() ? audio->GetAudioStatus(device->GetLogicalAddress()) : (uint8_t)CEC_AUDIO_VOLUME_STATUS_UNKNOWN;
+   if ((iStatus & CEC_AUDIO_MUTE_STATUS_MASK) != CEC_AUDIO_MUTE_STATUS_MASK)
+     iStatus = audio->MuteAudio(device->GetLogicalAddress());
+ 
+@@ -898,7 +898,7 @@
+ {
+   CCECBusDevice *device = GetPrimaryDevice();
+   CCECAudioSystem *audio = m_processor->GetAudioSystem();
+-  uint8_t iStatus = device && audio && audio->IsPresent() ? audio->GetAudioStatus(device->GetLogicalAddress()) : (uint8_t)CEC_AUDIO_VOLUME_STATUS_UNKNOWN;
++  uint8_t iStatus = device && audio && audio->IsFound() ? audio->GetAudioStatus(device->GetLogicalAddress()) : (uint8_t)CEC_AUDIO_VOLUME_STATUS_UNKNOWN;
+   if ((iStatus & CEC_AUDIO_MUTE_STATUS_MASK) == CEC_AUDIO_MUTE_STATUS_MASK)
+     iStatus = audio->MuteAudio(device->GetLogicalAddress());
+ 
+@@ -909,14 +909,14 @@
+ {
+   CCECBusDevice *device = GetPrimaryDevice();
+   CCECAudioSystem *audio = m_processor->GetAudioSystem();
+-  return device && audio && audio->IsPresent() ? audio->GetAudioStatus(device->GetLogicalAddress()) : (uint8_t)CEC_AUDIO_VOLUME_STATUS_UNKNOWN;
++  return device && audio && audio->IsFound() ? audio->GetAudioStatus(device->GetLogicalAddress()) : (uint8_t)CEC_AUDIO_VOLUME_STATUS_UNKNOWN;
+ }
+ 
+ uint8_t CCECClient::SystemAudioModeStatus(void)
+ {
+   CCECBusDevice *device = GetPrimaryDevice();
+   CCECAudioSystem *audio = m_processor->GetAudioSystem();
+-  return device && audio && audio->IsPresent() ? audio->GetSystemAudioModeStatus(device->GetLogicalAddress()) : (uint8_t)CEC_SYSTEM_AUDIO_STATUS_UNKNOWN;
++  return device && audio && audio->IsFound() ? audio->GetSystemAudioModeStatus(device->GetLogicalAddress()) : (uint8_t)CEC_SYSTEM_AUDIO_STATUS_UNKNOWN;
+ }
+ 
+ bool CCECClient::SendKeypress(const cec_logical_address iDestination, const cec_user_control_code key, bool bWait /* = true */)
+--- a/src/libcec/devices/CECAudioSystem.h
++++ b/src/libcec/devices/CECAudioSystem.h
+@@ -43,6 +43,13 @@
+     CCECAudioSystem(CCECProcessor *processor, cec_logical_address address, uint16_t iPhysicalAddress = CEC_INVALID_PHYSICAL_ADDRESS);
+     virtual ~CCECAudioSystem(void) {};
+ 
++    /*!
++     * @brief Check whether there is an audio system. Until it sends a message or is polled it counts
++     *        as missing, so poll it if it isn't known to be there.
++     * @return True when the audio system is present, false otherwise.
++     */
++    bool IsFound(void) { return IsPresent() || GetStatus(true) == CEC_DEVICE_STATUS_PRESENT; }
++
+     bool SetAudioStatus(uint8_t status);
+     bool SetSystemAudioModeStatus(const cec_system_audio_status mode);
+     bool TransmitAudioStatus(cec_logical_address dest, bool bIsReply);
