@@ -5,7 +5,7 @@
 **A Jellyfin client that starts in place of Kodi, on the TV box you already have.**<br>
 4K, Dolby Vision, HDR10+ and lossless sound go to your TV and receiver as they are in the file.
 
-[![Donate with Bitcoin, Lightning, Ethereum, Zcash or Monero](https://img.shields.io/badge/Donate-Bitcoin%20%C2%B7%20Lightning%20%C2%B7%20Ethereum%20%C2%B7%20Zcash%20%C2%B7%20Monero-f7931a?logo=bitcoin&logoColor=white)](https://tylerfeldstein.us/?tip=1)
+[![Donate through the Tip Jar](https://img.shields.io/badge/Donate-Tip%20Jar-f7931a?logo=bitcoin&logoColor=white)](https://tylerfeldstein.us/?tip=1)
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a-coffee-ffdd00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/tylerfeldstein)
 [![Hire me](https://img.shields.io/badge/hire-me-0a7ea4)](https://tylerfeldstein.us)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
@@ -349,53 +349,16 @@ Still have some change left? Then this is my part. It's free, and it stays that 
 Better yet, hire me. My TV box has steady work; I'd like some too. I taught a TV box to run an app that was never made for it, down to the kernel, for fun, so imagine what I'd do for a salary: [tylerfeldstein.us](https://tylerfeldstein.us).
 
 <table>
-  <tbody>
   <tr>
-    <td align="center" width="33%">
-      <a href="https://tylerfeldstein.us/?tip=bitcoin"><picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/bitcoin.png">
-        <img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/bitcoin.webp" width="130" alt="A gold Bitcoin that turns">
+    <td align="center" width="50%">
+      <a href="https://tylerfeldstein.us/?tip=1"><picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/tipjar.png">
+        <img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/tipjar.webp" width="130" alt="A glass jar of crypto coins, and more drop in">
       </picture></a><br>
-      <a href="https://tylerfeldstein.us/?tip=bitcoin"><img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/bitcoin-button.png" width="130" alt="Donate Bitcoin"></a><br>
-      <sub>On-chain</sub>
+      <a href="https://tylerfeldstein.us/?tip=1"><img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/tipjar-button.png" width="130" alt="Donate crypto"></a><br>
+      <sub>Pick your coin</sub>
     </td>
-    <td align="center" width="33%">
-      <a href="https://tylerfeldstein.us/?tip=lightning"><picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/lightning.png">
-        <img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/lightning.webp" width="130" alt="A violet and gold Lightning coin that turns">
-      </picture></a><br>
-      <a href="https://tylerfeldstein.us/?tip=lightning"><img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/lightning-button.png" width="130" alt="Donate Lightning"></a><br>
-      <sub>Instant</sub>
-    </td>
-    <td align="center" width="33%">
-      <a href="https://tylerfeldstein.us/?tip=ethereum"><picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/ethereum.png">
-        <img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/ethereum.webp" width="130" alt="A blue and silver Ethereum coin that turns">
-      </picture></a><br>
-      <a href="https://tylerfeldstein.us/?tip=ethereum"><img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/ethereum-button.png" width="130" alt="Donate Ethereum"></a><br>
-      <sub>On-chain</sub>
-    </td>
-  </tr>
-  </tbody>
-  <tbody>
-  <tr>
-    <td align="center" width="33%">
-      <a href="https://tylerfeldstein.us/?tip=zcash"><picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/zcash.png">
-        <img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/zcash.webp" width="130" alt="A black and gold Zcash coin that turns">
-      </picture></a><br>
-      <a href="https://tylerfeldstein.us/?tip=zcash"><img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/zcash-button.png" width="130" alt="Donate Zcash"></a><br>
-      <sub>Shielded</sub>
-    </td>
-    <td align="center" width="33%">
-      <a href="https://tylerfeldstein.us/?tip=monero"><picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/monero.png">
-        <img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/monero.webp" width="130" alt="A copper and silver Monero coin that turns">
-      </picture></a><br>
-      <a href="https://tylerfeldstein.us/?tip=monero"><img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/monero-button.png" width="130" alt="Donate Monero"></a><br>
-      <sub>Private</sub>
-    </td>
-    <td align="center" width="33%">
+    <td align="center" width="50%">
       <a href="https://buymeacoffee.com/tylerfeldstein"><picture>
         <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/latte.png">
         <img src="https://raw.githubusercontent.com/tylerfeldstein/tylerfeldstein/main/images/donate/latte.webp" width="130" alt="A latte in a double-walled glass that turns">
@@ -404,10 +367,6 @@ Better yet, hire me. My TV box has steady work; I'd like some too. I taught a TV
       <sub>Card</sub>
     </td>
   </tr>
-  <tr>
-    <td align="center" colspan="3">Pick a coin to get its payment details and QR code.</td>
-  </tr>
-  </tbody>
 </table>
 
 ## License
