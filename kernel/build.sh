@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build CoreELEC's kernel, three of its modules and BlueZ's hciattach with the fixes in patches/ (docs/kernel.md).
+# Build CoreELEC's kernel, its Bluetooth module and BlueZ's hciattach with the fixes in patches/ (docs/kernel.md).
 #
 #   ./moonfin kernel build
 #
@@ -62,10 +62,9 @@ get() { # folder, repository, commit
 get coreelec CoreELEC "$RELEASE"
 P=src/coreelec/projects/Amlogic-ce; Q=$P/packages/linux-drivers/amlogic
 pin() { sed -n 's/^PKG_VERSION="\([0-9a-f]\{40\}\)"$/\1/p' "$1/package.mk" | head -1; }
-LINUX=$(pin $P/packages/linux) DRIVERS=$(pin $Q/common_drivers) MEDIA=$(pin $Q/media_modules-aml)
+LINUX=$(pin $P/packages/linux) DRIVERS=$(pin $Q/common_drivers)
 get linux linux-amlogic "$LINUX"
 get common_drivers common_drivers "$DRIVERS"
-get media_modules media_modules-aml "$MEDIA"
 get bl30 bl30 "$(pin $P/packages/linux-firmware/amlogic/bl30)"
 
 make_() { make -s LLVM=1 ARCH=arm64 HOSTCC=gcc HOSTCXX=g++ -j"$(nproc)" "$@"; }
@@ -111,9 +110,6 @@ if [ "$(cat build/stamp 2>/dev/null)" != "$stamp" ]; then
   # The fixes.
   for p in patches/linux-*.patch; do echo "fix: $(basename "$p")"; patch_ "$K" "$p"; done
   for p in patches/common_drivers-*.patch; do echo "fix: $(basename "$p")"; patch_ "$K/common_drivers" "$p"; done
-  cp -a src/media_modules build/media_modules
-  for p in $Q/media_modules-aml/patches/*.patch; do [ ! -f "$p" ] || patch_ build/media_modules "$p"; done
-  for p in patches/media_modules-*.patch; do echo "fix: $(basename "$p")"; patch_ build/media_modules "$p"; done
   echo "$stamp" > build/stamp
 fi
 echo "== the kernel with the fixes"
@@ -123,13 +119,9 @@ make_ olddefconfig
 make_ Image modules
 # Every other module, and a Dolby Vision module, stays as it is: each exported symbol must keep its checksum.
 cmp Module.symvers /work/build/symvers.stock || { echo "an exported symbol changed; not using this kernel" >&2; exit 1; }
-v=(); for c in MPEG2_MULTI MPEG4_MULTI VC1 H264_MULTI H264_MVC H265 H266 VP9 MJPEG_MULTI AVS_MULTI AVS2 AVS3 AV1 \
-  VP9_FB H265_FB AV1_FB AVS2_FB; do v+=("CONFIG_AMLOGIC_MEDIA_VDEC_$c=m"); done
-make_ M=/work/build/media_modules/drivers "${v[@]}" CONFIG_AMLOGIC_HW_DEMUX=m modules
 rm -rf /work/out; mkdir -p /work/out
 lzop -9 < arch/arm64/boot/Image > /work/out/Image.lzo
 cp net/bluetooth/bluetooth.ko /work/out/
-for m in decoder_common amvdec_h265; do cp "$(find /work/build/media_modules -name $m.ko)" /work/out/; done
 llvm-strip --strip-debug /work/out/*.ko
 make -s kernelrelease ARCH=arm64 LLVM=1 > /work/out/uname
 

@@ -38,6 +38,7 @@ if [ $# -gt 0 ]; then
   # the kernel build starts from CoreELEC's own kernel image
   mkdir -p "$ROOT/build/stock"
   tar -xOf "$1" "${member%SYSTEM}KERNEL" > "$ROOT/build/stock/kernel.img"
+  rm -f "$ROOT/build/stock/release"  # kernel/build.sh writes the new one
   docker exec moonfin-build rm -rf /build/update
 else
   box "cd / && $list" | tar -C "$sysroot" -xf -

@@ -5,26 +5,26 @@
 > [!NOTE]
 > This part is optional. Moonfin runs on CoreELEC's own kernel, and titles with one video layer play well with it.
 
-I found a few faults in CoreELEC's kernel and drivers while testing, and sent the repairs to CoreELEC. Until they are part of a CoreELEC release, you can build and install them from here. One of them stays here for good, because CoreELEC decided not to take it; the table says which.
+I found a few faults in CoreELEC's kernel and drivers while testing, and sent the repairs to CoreELEC. Most of them are part of CoreELEC now. The rest you can build and install from here. One of them stays here for good, because CoreELEC decided not to take it; the table says which.
 
 ## What they repair
 
 | What you see | The fix | At CoreELEC |
 |---|---|---|
-| After a jump in a title with two Dolby Vision layers, the picture stays black until you jump again | [media_modules-0001](../kernel/patches/media_modules-0001-refresh-the-slave-write-pointer.patch) | [media_modules-aml, pull request 18](https://github.com/CoreELEC/media_modules-aml/pull/18), closed: [media_modules-aml, pull request 20](https://github.com/CoreELEC/media_modules-aml/pull/20) fixes it, merged on 26 December 2026 |
-| At some jumps the second layer goes off and on again | [media_modules-0002](../kernel/patches/media_modules-0002-first-picture-dual-layer.patch) | [media_modules-aml, pull request 19](https://github.com/CoreELEC/media_modules-aml/pull/19), closed for the same reason |
-| The picture goes black for about a second at a jump | [common_drivers-0001](../kernel/patches/common_drivers-0001-hold-both-layers.patch) | [common_drivers, pull request 73](https://github.com/CoreELEC/common_drivers/pull/73), closed: [common_drivers, pull request 76](https://github.com/CoreELEC/common_drivers/pull/76) fixes it, merged on 26 December 2026 |
-| Pictures are shown without their second layer, or with the one of another picture | [common_drivers-0002](../kernel/patches/common_drivers-0002-pair-the-layers.patch) | [common_drivers, pull request 74](https://github.com/CoreELEC/common_drivers/pull/74), closed: CoreELEC couldn't reproduce it with the two fixes above in place |
-| The box can crash when the TV or receiver goes off and on | [common_drivers-0003](../kernel/patches/common_drivers-0003-lock-before-the-display-reset.patch), by scm2ejm | [common_drivers, pull request 72](https://github.com/CoreELEC/common_drivers/pull/72), merged on 24 December 2026 |
 | A Bluetooth remote can't wake the box, and after a long sleep it may not come back until the box is unplugged | [bluez-0001](../kernel/patches/bluez-0001-let-a-broadcom-chip-wake-the-host.patch), [linux-0001](../kernel/patches/linux-0001-bluetooth-finish-the-disconnect-before-a-sleep.patch), [common_drivers-0004](../kernel/patches/common_drivers-0004-no-power-key-after-a-bluetooth-wake.patch), and one kernel option turned off | [CoreELEC, pull request 448](https://github.com/CoreELEC/CoreELEC/pull/448), and [common_drivers, pull request 75](https://github.com/CoreELEC/common_drivers/pull/75) |
 | The box turns itself on again seconds after you turned it off with a Bluetooth remote | [linux-0002](../kernel/patches/linux-0002-bluetooth-disconnect-a-device-that-comes-back.patch) | [CoreELEC, pull request 448](https://github.com/CoreELEC/CoreELEC/pull/448) |
 | The box wakes up when a receiver is turned on or changes its input | [common_drivers-0010](../kernel/patches/common_drivers-0010-let-only-the-tv-wake-the-box.patch) and [linux-0003](../kernel/patches/linux-0003-psci-suspend-again-after-a-wake.patch) | [CoreELEC, pull request 450](https://github.com/CoreELEC/CoreELEC/pull/450), and [common_drivers, pull request 79](https://github.com/CoreELEC/common_drivers/pull/79), both closed on 28 December 2026. What wakes a box is decided by the firmware of its maker, and CoreELEC would rather not maintain a way around it in the kernel. The fix stays part of this repository |
-| The box wakes up when the TV goes back to live TV | [common_drivers-0009](../kernel/patches/common_drivers-0009-tell-the-firmware-the-address.patch) | [common_drivers, pull request 81](https://github.com/CoreELEC/common_drivers/pull/81), merged on 28 December 2026 |
-| The box now and then stays on when you turn the TV off | [common_drivers-0006](../kernel/patches/common_drivers-0006-wait-for-the-cec-line.patch), with [common_drivers-0008](../kernel/patches/common_drivers-0008-read-the-line-on-g12a.patch) by Portisch for older chips | [common_drivers, pull request 78](https://github.com/CoreELEC/common_drivers/pull/78), merged on 28 December 2026 |
-| The box goes to sleep although you have just chosen it on the TV | [common_drivers-0007](../kernel/patches/common_drivers-0007-stay-awake-when-the-tv-selects-the-box.patch) | [common_drivers, pull request 80](https://github.com/CoreELEC/common_drivers/pull/80), merged on 28 December 2026 |
-| The box misses what the TV says while it is just waking up or going to sleep | [common_drivers-0011](../kernel/patches/common_drivers-0011-keep-a-message-at-the-hand-over.patch) | [common_drivers, pull request 82](https://github.com/CoreELEC/common_drivers/pull/82), merged on 28 December 2026 |
 
-The first four are still needed with the nightly this repository uses, 20261224. A later nightly with CoreELEC's own fixes shouldn't need them, but I haven't tried one yet.
+CoreELEC has the others by now, so they are no longer here. You need a nightly from 30 December 2026 or later, or a release made after that:
+
+| What you saw | At CoreELEC |
+|---|---|
+| After a jump in a title with two Dolby Vision layers, the picture stayed black, went black for a second, or lost its second layer for a moment | CoreELEC's own fixes: [media_modules-aml, pull request 20](https://github.com/CoreELEC/media_modules-aml/pull/20) and [common_drivers, pull request 76](https://github.com/CoreELEC/common_drivers/pull/76) |
+| The box could crash when the TV or receiver went off and on | [common_drivers, pull request 72](https://github.com/CoreELEC/common_drivers/pull/72), by scm2ejm |
+| The box woke up when the TV went back to live TV | [common_drivers, pull request 81](https://github.com/CoreELEC/common_drivers/pull/81) |
+| The box now and then stayed on when you turned the TV off | [common_drivers, pull request 78](https://github.com/CoreELEC/common_drivers/pull/78) |
+| The box went to sleep although you had just chosen it on the TV | [common_drivers, pull request 80](https://github.com/CoreELEC/common_drivers/pull/80) |
+| The box missed what the TV said while it was just waking up or going to sleep | [common_drivers, pull request 82](https://github.com/CoreELEC/common_drivers/pull/82) |
 
 [Remote, TV and receiver](remote-and-tv.md#sleep-and-wake) has the story behind the HDMI-CEC fixes.
 
@@ -86,7 +86,7 @@ ssh root@192.168.1.50 'dmesg | grep "came back before the sleep"'
   <img src="images/flash-light.svg" alt="The boot partition holds kernel.img with the fixes, which starts, and kernel.stock, CoreELEC's own. The remove command or a start from a USB stick puts CoreELEC's kernel back.">
 </picture>
 
-My Ugoos AM9 Pro has been running the kernel from this repository since 24 December 2026, installed with the commands below, on the nightly of that day. The picture and restart fixes ran there for longer, in a kernel I built by hand. The Bluetooth part is new.
+My Ugoos AM9 Pro has been running the kernel from this repository since 24 December 2026, installed with the commands below. Since 31 December it is the nightly of 30 December with the fixes in the first table.
 
 ## Build
 
@@ -163,8 +163,8 @@ If CoreELEC runs from a stick or a card, put that in your computer instead. In i
 | `/flash/kernel.img`, `kernel.img.md5` | Replaced by the kernel with the fixes |
 | `/flash/kernel.stock` | CoreELEC's own kernel, added |
 | `/flash/cfgload` | The script that starts the kernel gets one more line |
-| `/storage/moonfin-kernel` | Three drivers, the program that starts the Bluetooth chip (`hciattach`), and a copy of every file that was replaced |
-| `/storage/.cache/kernel-overlays/50-moonfin-decoder.conf` | Tells CoreELEC to use the drivers |
+| `/storage/moonfin-kernel` | The Bluetooth driver, the program that starts the Bluetooth chip (`hciattach`), and a copy of every file that was replaced |
+| `/storage/.cache/kernel-overlays/50-moonfin-decoder.conf` | Tells CoreELEC to use the driver |
 | `/storage/.config/system.d/brcmfmac_sdio-firmware-aml.service.d/moonfin.conf` | Tells CoreELEC to use the program |
 
 The line in `cfgload` makes the box use `kernel.stock` for a single start when you ask for it. That is a way to compare the two kernels, and the next restart takes the new one again:
@@ -174,4 +174,4 @@ ssh root@192.168.1.50 systemctl reboot --reboot-argument=ffv_reboot
 ```
 
 > [!IMPORTANT]
-> A CoreELEC update brings its own kernel and so removes this one. Run `./moonfin kernel remove` before you update, to take the old drivers out too.
+> A CoreELEC update brings its own kernel and so removes this one. Run `./moonfin kernel remove` before you update, to take the old driver out too.

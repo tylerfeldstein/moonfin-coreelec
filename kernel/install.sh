@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Put the fixed kernel, modules and hciattach on the box, or CoreELEC's own back (docs/kernel.md).
+# Put the fixed kernel, Bluetooth module and hciattach on the box, or CoreELEC's own back (docs/kernel.md).
 #
 #   ./moonfin kernel install | remove       both take effect at the next restart of the box
 #
 # On the box: /flash/kernel.img is replaced and CoreELEC's own stays beside it as /flash/kernel.stock, with a copy of
-# everything replaced in /storage/moonfin-kernel/original. The modules go to /storage/moonfin-kernel/modules, where
-# CoreELEC's own kernel-overlays-setup picks them up. hciattach goes to /storage/moonfin-kernel, and a systemd drop-in
+# everything replaced in /storage/moonfin-kernel/original. The module goes to /storage/moonfin-kernel/modules, where
+# CoreELEC's own kernel-overlays-setup picks it up. hciattach goes to /storage/moonfin-kernel, and a systemd drop-in
 # makes CoreELEC's Bluetooth service start that one. The system image (SYSTEM) is not touched.
 #
 # What runs on the box is quoted, with every path written out, so that no empty variable can reach an rm.
@@ -24,7 +24,7 @@ if [ "${1:-}" = --remove ]; then
     rm -f /storage/.config/system.d/brcmfmac_sdio-firmware-aml.service.d/moonfin.conf
     rmdir /storage/.config/system.d/brcmfmac_sdio-firmware-aml.service.d 2>/dev/null || true
     if [ "$(cat $o/release)" != "$now" ]; then
-      echo "CoreELEC was updated since, and brought its own kernel; only the modules and hciattach are taken out"
+      echo "CoreELEC was updated since, and brought its own kernel; only the module and hciattach are taken out"
       exit 0
     fi
     mount -o remount,rw /flash
@@ -59,13 +59,13 @@ box "stock=$stock"'
   die "the kernel on the box is not the one CoreELEC ${have:0:8} came with; nothing was changed"
 box 'cat /storage/moonfin-kernel/original/cfgload' > "$tmp/cfgload.stock"
 python3 "$here/tools/bootimg.py" --cfgload "$tmp/cfgload.stock" "$tmp/cfgload"
-cp "$K/kernel.img" "$K/decoder_common.ko" "$K/amvdec_h265.ko" "$K/bluetooth.ko" "$K/hciattach" "$tmp/"
+cp "$K/kernel.img" "$K/bluetooth.ko" "$K/hciattach" "$tmp/"
 cp "$K/uname" "$tmp/uname"
-(cd "$tmp" && sha256 kernel.img cfgload decoder_common.ko amvdec_h265.ko bluetooth.ko hciattach uname > SUMS)
+(cd "$tmp" && sha256 kernel.img cfgload bluetooth.ko hciattach uname > SUMS)
 
 box 'rm -rf /storage/moonfin-kernel/in; mkdir -p /storage/moonfin-kernel/in'
 COPYFILE_DISABLE=1 tar $([ "$(uname)" != Darwin ] || echo --no-xattrs) -C "$tmp" -cf - \
-  kernel.img cfgload decoder_common.ko amvdec_h265.ko bluetooth.ko hciattach uname SUMS |
+  kernel.img cfgload bluetooth.ko hciattach uname SUMS |
   box 'tar xf - -C /storage/moonfin-kernel/in'
 box 'set -e
   cd /storage/moonfin-kernel/in
@@ -74,7 +74,8 @@ box 'set -e
   [ "$v" = "$(uname -r)" ] || { echo "the box runs kernel $(uname -r), this is $v" >&2; exit 1; }
   lib=/storage/moonfin-kernel/modules/lib/modules/$v
   d=/storage/.config/system.d/brcmfmac_sdio-firmware-aml.service.d
-  mkdir -p $lib/media_modules-aml $lib/kernel/net/bluetooth /storage/.cache/kernel-overlays $d
+  rm -rf /storage/moonfin-kernel/modules  # also what an earlier version of this repository put there
+  mkdir -p $lib/kernel/net/bluetooth /storage/.cache/kernel-overlays $d
   mount -o remount,rw /flash
   trap "rm -f /flash/kernel.new /flash/cfgload.new; sync; mount -o remount,ro /flash" EXIT
   cp /storage/moonfin-kernel/original/kernel.img /flash/kernel.stock
@@ -82,7 +83,6 @@ box 'set -e
   cp cfgload /flash/cfgload.new
   sync
   [ "$(md5sum < kernel.img)" = "$(md5sum < /flash/kernel.new)" ] || { echo "the copy on /flash is damaged" >&2; exit 1; }
-  mv decoder_common.ko amvdec_h265.ko $lib/media_modules-aml/
   mv bluetooth.ko $lib/kernel/net/bluetooth/
   chmod 755 hciattach
   mv hciattach /storage/moonfin-kernel/hciattach

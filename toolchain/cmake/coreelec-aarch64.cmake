@@ -1,4 +1,4 @@
-# CMake toolchain file for CoreELEC 22.0-Piers nightly 20261224 on the AM9 Pro (aarch64).
+# CMake toolchain file for CoreELEC 22.0-Piers nightly 20261230 on the AM9 Pro (aarch64).
 # Use inside the moonfin-build container (toolchain/setup-container.sh), whose
 # native compilers are aarch64; the sysroot (capture-sysroot.sh, then
 # fetch-headers.sh) supplies the box's libraries and the headers for them.

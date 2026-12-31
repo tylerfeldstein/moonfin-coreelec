@@ -27,9 +27,8 @@ player            GPL-2.0-or-later. Some files were adapted from Kodi (Team Kodi
 web               GPL-2.0-or-later. It runs CoreELEC's service.coreelec.settings, which is
                   already on the box, https://github.com/CoreELEC/service.coreelec.settings
 
-kernel/patches    Changes to CoreELEC's Linux kernel, common_drivers and media_modules-aml
+kernel/patches    Changes to CoreELEC's Linux kernel and common_drivers
                   GPL-2.0, as the code they change.
-                  common_drivers-0003 is by scm2ejm.
                   bluez-0001 changes BlueZ's hciattach, http://www.bluez.org
                   GPL-2.0-or-later, as the code it changes.
 

@@ -334,7 +334,7 @@ static uint64_t asleep_ms(void) {
 }
 
 // How often the kernel began to go to sleep and called it off, or -1 if it does not say. The TV selecting the box at that
-// moment is such a case (kernel/patches/common_drivers-0007).
+// moment is such a case (CoreELEC/common_drivers pull request 80).
 static long cancelled_sleeps(void) {
     const char *path = getenv("MOONFIN_CEC_SLEEP_FAILS");
     long n = -1;
